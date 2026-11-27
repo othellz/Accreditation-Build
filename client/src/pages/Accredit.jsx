@@ -179,6 +179,7 @@ function PersonCard({ card, readOnly, onShirt, onAttend, onUndo, isAdmin }) {
         <h2>{card.name}</h2>
         <p className="muted">{card.company}{card.position ? ` · ${card.position}` : ''}</p>
         <div className="row gap-sm wrap">
+          {card.team && <Badge>{card.team}</Badge>}
           <Badge>{card.group}</Badge>
           {card.walkup && <Badge kind="warn">Walk-up</Badge>}
           <Badge>{card.workPeriod}</Badge>
@@ -193,8 +194,17 @@ function PersonCard({ card, readOnly, onShirt, onAttend, onUndo, isAdmin }) {
         </div>
         <div className="big-fact">
           <div className="big-label">T-shirt</div>
-          <div className="big-value">{card.shirtSize || '—'}</div>
-          <div className="big-sub">{card.shirt ? 'Collected' : 'Not collected'}</div>
+          {card.shirtRequired ? (
+            <>
+              <div className="big-value">{card.shirtSize || '—'}</div>
+              <div className="big-sub">{card.shirt ? 'Collected' : 'Not collected'}</div>
+            </>
+          ) : (
+            <>
+              <div className="big-value big-value-sm">No T-shirt</div>
+              <div className="big-sub">Team does not receive shirts</div>
+            </>
+          )}
         </div>
       </div>
 
@@ -205,7 +215,9 @@ function PersonCard({ card, readOnly, onShirt, onAttend, onUndo, isAdmin }) {
 
       <section className="card-actions">
         <div className="action-row">
-          {card.shirt ? (
+          {!card.shirtRequired ? (
+            !readOnly && <button className="btn btn-lg btn-block" disabled>No T-shirt for this team</button>
+          ) : card.shirt ? (
             <div className="done">
               <span className="done-icon">✓</span>
               <span>Shirt collected ({card.shirt.size}) by {card.shirt.by}, {fmtDateTime(card.shirt.at)}</span>
@@ -213,8 +225,9 @@ function PersonCard({ card, readOnly, onShirt, onAttend, onUndo, isAdmin }) {
             </div>
           ) : !readOnly && (
             <div className="row gap-sm">
-              <button className="btn btn-lg btn-secondary grow" disabled={locked} onClick={() => onShirt(size)}>Shirt collected</button>
-              <select className="size-select" value={size} onChange={(e) => setSize(e.target.value)} aria-label="Size handed out" title="Size handed out">
+              <button className="btn btn-lg btn-secondary grow" disabled={locked || !size} onClick={() => onShirt(size)}>Shirt collected</button>
+              <select className="size-select" value={size || ''} onChange={(e) => setSize(e.target.value)} aria-label="Size handed out" title="Size handed out">
+                {!size && <option value="">Size?</option>}
                 {SIZES.map((s) => <option key={s}>{s}</option>)}
               </select>
             </div>
@@ -240,9 +253,9 @@ function PersonCard({ card, readOnly, onShirt, onAttend, onUndo, isAdmin }) {
 
 function WalkupModal({ onClose, onDone }) {
   const { event } = useSession();
-  const groups = event.groups.filter((g) => !g.archived);
+  const teams = event.teams.filter((t) => !t.archived);
   const zones = event.zones.filter((z) => z.status === 'active');
-  const [f, setF] = useState({ name: '', company: '', position: '', groupId: groups[0]?.id, zoneId: '', shirtSize: 'L', reason: '' });
+  const [f, setF] = useState({ name: '', company: '', position: '', teamId: teams[0]?.id, zoneId: '', shirtSize: 'L', reason: '' });
   const [error, setError] = useState(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const submit = async (e) => {
@@ -259,11 +272,13 @@ function WalkupModal({ onClose, onDone }) {
       <form className="form" onSubmit={submit}>
         <p className="muted small">For someone not on any submission. They are zoned now and visible to Accreditors at once.</p>
         <label>Name<input value={f.name} onChange={set('name')} required /></label>
-        <label>Company<input value={f.company} onChange={set('company')} required /></label>
+        <label>Company<input value={f.company} onChange={set('company')} placeholder={teams.find((t) => t.id === Number(f.teamId))?.company} /><span className="hint">Leave empty to use the team's company</span></label>
         <label>Position<input value={f.position} onChange={set('position')} /></label>
         <div className="row gap">
-          <label className="grow">Group<select value={f.groupId} onChange={set('groupId')}>{groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-          <label>Shirt<select value={f.shirtSize} onChange={set('shirtSize')}>{SIZES.map((s) => <option key={s}>{s}</option>)}</select></label>
+          <label className="grow">Team<select value={f.teamId} onChange={set('teamId')}>{teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.company}</option>)}</select></label>
+          {teams.find((t) => t.id === Number(f.teamId))?.shirt_required !== 0 && (
+            <label>Shirt<select value={f.shirtSize} onChange={set('shirtSize')}>{SIZES.map((s) => <option key={s}>{s}</option>)}</select></label>
+          )}
         </div>
         <label>Zone<select value={f.zoneId} onChange={set('zoneId')} required>
           <option value="">Choose a zone…</option>

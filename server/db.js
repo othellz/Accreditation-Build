@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { nameKey } from './util.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -9,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('accreditor','reviewer','admin')),
+  role TEXT NOT NULL CHECK (role IN ('accreditor','reviewer','admin','team_lead')),
   password_hash TEXT,
   invite_token TEXT UNIQUE,
   active INTEGER NOT NULL DEFAULT 1,
@@ -49,6 +50,38 @@ CREATE TABLE IF NOT EXISTS groups (
   UNIQUE (event_id, name)
 );
 
+-- A team (department) is a named subset of a group, run for one company.
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY,
+  event_id INTEGER NOT NULL REFERENCES events(id),
+  group_id INTEGER NOT NULL REFERENCES groups(id),
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  company TEXT NOT NULL,
+  shirt_required INTEGER NOT NULL DEFAULT 1,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (event_id, name_key)
+);
+
+-- Teams a Team Lead oversees.
+CREATE TABLE IF NOT EXISTS user_teams (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, team_id)
+);
+
+-- Individual entries saved as drafts (not yet in review).
+CREATE TABLE IF NOT EXISTS entry_drafts (
+  id INTEGER PRIMARY KEY,
+  event_id INTEGER NOT NULL REFERENCES events(id),
+  team_id INTEGER NOT NULL REFERENCES teams(id),
+  data TEXT NOT NULL,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE TABLE IF NOT EXISTS zones (
   id INTEGER PRIMARY KEY,
   event_id INTEGER NOT NULL REFERENCES events(id),
@@ -65,6 +98,8 @@ CREATE TABLE IF NOT EXISTS submissions (
   id INTEGER PRIMARY KEY,
   event_id INTEGER NOT NULL REFERENCES events(id),
   group_id INTEGER NOT NULL REFERENCES groups(id),
+  kind TEXT NOT NULL DEFAULT 'upload' CHECK (kind IN ('upload','individual')),
+  team_id INTEGER REFERENCES teams(id),        -- set for 'individual' (one per team)
   company TEXT NOT NULL,
   company_key TEXT NOT NULL,
   team_lead TEXT NOT NULL DEFAULT '',
@@ -73,8 +108,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   published_at TEXT,
-  published_by INTEGER REFERENCES users(id),
-  UNIQUE (event_id, company_key)
+  published_by INTEGER REFERENCES users(id)
 );
 
 -- Every uploaded original file is kept for reference.
@@ -105,6 +139,7 @@ CREATE TABLE IF NOT EXISTS attendees (
   event_id INTEGER NOT NULL REFERENCES events(id),
   submission_id INTEGER REFERENCES submissions(id),   -- NULL for walk-ups
   group_id INTEGER NOT NULL REFERENCES groups(id),
+  team_id INTEGER REFERENCES teams(id),
   company TEXT NOT NULL,
   name TEXT NOT NULL,
   name_key TEXT NOT NULL,
@@ -119,12 +154,11 @@ CREATE TABLE IF NOT EXISTS attendees (
   import_flag TEXT,           -- new | changed | missing (latest re-upload result)
   import_issues TEXT,         -- JSON array of issue strings accepted at import
   walkup_reason TEXT,
+  created_by INTEGER REFERENCES users(id),     -- who entered the person individually
+  reviewed_at TEXT,                            -- first zone/remove action by a Reviewer
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
-CREATE INDEX IF NOT EXISTS idx_att_sub ON attendees(submission_id);
-CREATE INDEX IF NOT EXISTS idx_att_event_name ON attendees(event_id, name_key);
-CREATE INDEX IF NOT EXISTS idx_att_company ON attendees(event_id, company);
 
 CREATE TABLE IF NOT EXISTS availability (
   attendee_id INTEGER NOT NULL REFERENCES attendees(id) ON DELETE CASCADE,
@@ -173,11 +207,79 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit log is immutable'); END;
 `;
 
+const INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_att_sub ON attendees(submission_id);
+CREATE INDEX IF NOT EXISTS idx_att_event_name ON attendees(event_id, name_key);
+CREATE INDEX IF NOT EXISTS idx_att_company ON attendees(event_id, company);
+CREATE INDEX IF NOT EXISTS idx_att_team ON attendees(team_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sub_upload ON submissions(event_id, company_key) WHERE kind = 'upload';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sub_individual ON submissions(team_id) WHERE kind = 'individual';
+`;
+
+const tableSql = (db, name) => db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name)?.sql || '';
+const hasColumn = (db, table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+
+/** Rebuild a table with its new definition (SQLite cannot drop constraints in place). */
+function rebuild(db, table, columnsToCopy) {
+  const newSql = SCHEMA.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\n\\);`))[0]
+    .replace(`CREATE TABLE IF NOT EXISTS ${table} (`, `CREATE TABLE ${table}__new (`);
+  db.exec(newSql);
+  const cols = columnsToCopy.join(', ');
+  db.exec(`INSERT INTO ${table}__new (${cols}) SELECT ${cols} FROM ${table}`);
+  db.exec(`DROP TABLE ${table}`);
+  db.exec(`ALTER TABLE ${table}__new RENAME TO ${table}`);
+}
+
+/** Upgrade databases created before teams and Team Leads existed. */
+function migrate(db) {
+  const needUsers = tableSql(db, 'users') && !tableSql(db, 'users').includes('team_lead');
+  const needSubs = tableSql(db, 'submissions') && !hasColumn(db, 'submissions', 'kind');
+  const needAtt = tableSql(db, 'attendees') && !hasColumn(db, 'attendees', 'team_id');
+  if (!needUsers && !needSubs && !needAtt) return;
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN');
+  try {
+    if (needUsers) rebuild(db, 'users', ['id', 'email', 'name', 'role', 'password_hash', 'invite_token', 'active', 'created_at']);
+    if (needSubs) {
+      rebuild(db, 'submissions', ['id', 'event_id', 'group_id', 'company', 'company_key', 'team_lead', 'contact_number',
+        'status', 'created_at', 'updated_at', 'published_at', 'published_by']);
+    }
+    if (needAtt) {
+      for (const col of ['team_id INTEGER REFERENCES teams(id)', 'created_by INTEGER REFERENCES users(id)', 'reviewed_at TEXT']) {
+        if (!hasColumn(db, 'attendees', col.split(' ')[0])) db.exec(`ALTER TABLE attendees ADD COLUMN ${col}`);
+      }
+      // One team per (group, company) for people that predate teams.
+      const pairs = db.prepare('SELECT DISTINCT event_id, group_id, company FROM attendees WHERE team_id IS NULL').all();
+      const groupName = db.prepare('SELECT name FROM groups WHERE id = ?');
+      const insertTeam = db.prepare('INSERT INTO teams (event_id, group_id, name, name_key, company) VALUES (?,?,?,?,?)');
+      const findTeam = db.prepare('SELECT id FROM teams WHERE event_id = ? AND name_key = ?');
+      for (const p of pairs) {
+        let name = p.company;
+        let key = nameKey(name);
+        if (findTeam.get(p.event_id, key)) { name = `${p.company} (${groupName.get(p.group_id)?.name})`; key = nameKey(name); }
+        const id = findTeam.get(p.event_id, key)?.id ?? Number(insertTeam.run(p.event_id, p.group_id, name, key, p.company).lastInsertRowid);
+        db.prepare('UPDATE attendees SET team_id = ? WHERE team_id IS NULL AND event_id = ? AND group_id = ? AND company = ?')
+          .run(id, p.event_id, p.group_id, p.company);
+      }
+      // Anyone already zoned or removed has been reviewed.
+      db.exec('UPDATE attendees SET reviewed_at = updated_at WHERE reviewed_at IS NULL AND (zone_id IS NOT NULL OR removed = 1)');
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  migrate(db);
+  db.exec(INDEXES);
   return db;
 }
 

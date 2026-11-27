@@ -10,7 +10,9 @@ export default function Reconcile() {
   const [dayId, setDayId] = useState(event.defaultDayId);
   const [groupId, setGroupId] = useState('');
   const [company, setCompany] = useState('');
-  const qs = `dayId=${dayId}&groupId=${groupId}&company=${encodeURIComponent(company)}`;
+  const [teamId, setTeamId] = useState('');
+  const [byTeam, setByTeam] = useState(false);
+  const qs = `dayId=${dayId}&groupId=${groupId}&teamId=${teamId}&company=${encodeURIComponent(company)}`;
   const { data, error, reload } = useLoad(() => get(`/reconcile?${qs}`), [qs]);
   const day = event.days.find((d) => d.id === Number(dayId));
 
@@ -24,9 +26,28 @@ export default function Reconcile() {
     try { await post(`/event/days/${dayId}/reopen`, { reason }); toast('Day reopened'); await reloadEvent(); reload(); } catch (e) { toast(e.message, 'error'); }
   };
 
-  // Group rows by accreditation group.
+  // Rows arrive per team; show one line per company, expandable to its teams.
+  const KEYS = ['approved', 'accredited_today', 'not_yet', 'shirts_today', 'accredited_to_date'];
   const grouped = {};
-  for (const r of data?.rows || []) (grouped[r.group_name] ||= []).push(r);
+  for (const r of data?.rows || []) {
+    const companies = (grouped[r.group_name] ||= {});
+    const c = (companies[r.company] ||= { company: r.company, teams: [], ...Object.fromEntries(KEYS.map((k) => [k, 0])) });
+    c.teams.push(r);
+    for (const k of KEYS) c[k] += r[k];
+  }
+  const line = (key, label, r, cls = '') => {
+    const gap = r.approved ? r.not_yet / r.approved : 0;
+    return (
+      <tr key={key} className={cls}>
+        <td>{label}</td>
+        <td>{r.approved}</td>
+        <td><b>{r.accredited_today}</b></td>
+        <td className={gap > 0.5 && r.approved >= 5 ? 'text-warn' : ''}>{r.not_yet}</td>
+        <td>{r.shirts_today}</td>
+        <td>{r.accredited_to_date}</td>
+      </tr>
+    );
+  };
 
   return (
     <div className="page page-wide">
@@ -51,7 +72,12 @@ export default function Reconcile() {
           <option value="">All groups</option>
           {event.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
         </select>
+        <select value={teamId} onChange={(e) => setTeamId(e.target.value)} aria-label="Team">
+          <option value="">All teams</option>
+          {event.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
         <input type="search" placeholder="Filter company" value={company} onChange={(e) => setCompany(e.target.value)} />
+        <label className="check"><input type="checkbox" checked={byTeam} onChange={(e) => setByTeam(e.target.checked)} /> Show teams</label>
       </div>
       <ErrorNote error={error} />
       {data?.closed && <div className="note note-info">Closed {fmtDateTime(data.closed.at)}. These are the locked totals for the day.</div>}
@@ -72,22 +98,13 @@ export default function Reconcile() {
                 <thead>
                   <tr><th>Company</th><th>Approved</th><th>Accredited today</th><th>Not yet</th><th>Shirts today</th><th>To date</th></tr>
                 </thead>
-                {Object.entries(grouped).map(([g, rows]) => (
+                {Object.entries(grouped).map(([g, companies]) => (
                   <tbody key={g}>
                     <tr className="group-row"><th colSpan={6}>{g}</th></tr>
-                    {rows.map((r) => {
-                      const gap = r.approved ? r.not_yet / r.approved : 0;
-                      return (
-                        <tr key={g + r.company}>
-                          <td>{r.company}</td>
-                          <td>{r.approved}</td>
-                          <td><b>{r.accredited_today}</b></td>
-                          <td className={gap > 0.5 && r.approved >= 5 ? 'text-warn' : ''}>{r.not_yet}</td>
-                          <td>{r.shirts_today}</td>
-                          <td>{r.accredited_to_date}</td>
-                        </tr>
-                      );
-                    })}
+                    {Object.values(companies).flatMap((c) => [
+                      line(g + c.company, c.company, c),
+                      ...(byTeam ? c.teams.map((t) => line(`${g}${c.company}${t.team_id}`, <span className="team-sub">{t.team_name}</span>, t, 'sub-row')) : []),
+                    ])}
                   </tbody>
                 ))}
                 <tfoot>
@@ -110,6 +127,7 @@ export default function Reconcile() {
             </div>
             <div className="card">
               <h3>Shirts by size</h3>
+              <p className="muted small">No T-shirt teams are left out.</p>
               {data.event.shirtsBySize.length === 0 ? <p className="muted small">None issued yet.</p> : (
                 <table className="table compact num-table">
                   <thead><tr><th>Size</th><th>Today</th><th>Total</th></tr></thead>

@@ -23,6 +23,7 @@ The seed creates these accounts, all with password `password123`:
 | Admin      | admin@example.com      |
 | Reviewer   | reviewer@example.com   |
 | Accreditor | gate1@example.com, gate2@example.com |
+| Team Lead  | lead.production@example.com (Production, Security), lead.brightside@example.com (Brand Activation) |
 
 Without seeding, the first visit shows a setup screen that creates the first Admin and the event.
 
@@ -49,23 +50,39 @@ For development, `npm run dev` runs the API on :3000 with reload and the Vite de
 
 Every permission is checked on the server. Accreditors never receive removed, unzoned or unpublished people in their data.
 
-| Capability | Accreditor | Reviewer | Admin |
-|---|---|---|---|
-| Configure event, days, groups | – | – | ✓ |
-| Upload company submission | – | – | ✓ |
-| Create and define zones | – | ✓ | ✓ |
-| Assign zone, remove or restore a person, publish | – | ✓ | ✓ |
-| Search approved attendees | ✓ | read-only | ✓ |
-| Mark shirt collected or attended | ✓ | – | ✓ |
-| Reconciliation reports | own counts for today | ✓ | ✓ |
-| Manage users, close days, reverse any check-in, audit log, full export | – | – | ✓ |
+| Capability | Team Lead | Accreditor | Reviewer | Admin |
+|---|---|---|---|---|
+| Configure event, days, groups, teams | – | – | – | ✓ |
+| Upload company submission | – | – | – | ✓ |
+| Add a person (draft or submit), edit/withdraw until reviewed | own teams | – | – | any team |
+| See approved people and daily status | own teams | – | – | ✓ |
+| Create and define zones | – | – | ✓ | ✓ |
+| Assign zone, remove or restore a person, publish | – | – | ✓ | ✓ |
+| Search approved attendees | – | ✓ | read-only | ✓ |
+| Mark shirt collected or attended | – | ✓ | – | ✓ |
+| Reconciliation reports | – | own counts for today | ✓ | ✓ |
+| Manage users, close days, reverse any check-in, audit log, full export | – | – | – | ✓ |
 
-Each role lands on its own screen: the Admin on **Overview**, the Reviewer on **Review**, the Accreditor on **Accredit**.
+Each role lands on its own screen: the Admin on **Overview**, the Reviewer on **Review**, the Accreditor on **Accredit**,
+the Team Lead on **My entries** (with **Add person**, **Approved** and **Daily status** tabs).
 
 ## How it works
 
+**Teams.** Each person belongs to one team, for example Production or Security. A team sits inside an accreditation group, works for one company,
+and has a **T-shirt required** switch. Turning it off clears the team's shirt sizes, hides the size field, shows **No T-shirt** on the gate card,
+and leaves the team out of shirt counts. A team with people can be archived but not deleted.
+
+**Team Leads.** When the Admin adds a Team Lead, they pick at least one team for that person to oversee. Each request the Team Lead makes is
+checked on the server against those teams, so a change of teams takes effect on their next click. Drafts for teams that are taken away stay
+with the Admin, on the team's page.
+
+**Adding people one at a time.** Team Leads and Admins use **Add person**. It has the same fields as one row of the template, and possible
+duplicates are shown while typing. An entry can be saved as a draft or submitted. Submitted people go to the team's **Individual entries**
+submission in the review queue as Pending, labelled with who added them. The author can edit or withdraw the entry until the Reviewer zones
+or removes the person. An Admin can also assign a zone on the form, which is logged as an override.
+
 1. **Set up** (Admin): event name, days and their dates, and accreditation groups. *Staff* and *Partners & Sponsors* exist from the start. Invite users by email and role; the app gives you a one-time invite link to send them, because v1 has no mail server.
-2. **Upload** (Admin): pick the group and drop in a company's `.xlsx`. The preview lists every row with its issues: missing name, unknown shirt size or work period, a name repeated in the file, or a name also submitted by another company. Fix the row in place, accept it as is, or skip it. Nothing is saved until you confirm. The original file is kept with the submission.
+2. **Upload** (Admin): pick the team and drop in a company's `.xlsx`. The preview lists every row with its issues: missing name, unknown shirt size or work period, a name repeated in the file, or a name also submitted by another company. Fix the row in place, accept it as is, or skip it. Nothing is saved until you confirm. The original file is kept with the submission.
    *Re-upload* the same company to update it. Rows are matched by name (then position). Zones, shirts and attendance are never touched, and anyone missing from the new file is flagged, not deleted.
 3. **Zones** (Reviewer): up to 10 by default (a setting). Each zone has a name, code, access definition and wristband. A zone that is in use can be retired but not deleted.
 4. **Review** (Reviewer): the queue shows progress for each company. In the table you can filter by position, work period or status, assign zones inline or in bulk, and remove or restore people. **Publish** turns on only when nobody is Pending. Changes after publishing reach Accreditors immediately and are logged.
@@ -79,6 +96,8 @@ Every upload, zone change, removal, restore, check-in, undo and reversal goes in
 The importer reads the *FLYTIME ACCREDITATION – 2026* layout and tolerates small variations:
 
 - A header block above the table with `COMPANY NAME`, `TEAM LEAD` and `CONTACT NUMBER`. The value can sit in a cell to the right or after a colon.
+- An optional `TEAM` column. When it is filled, it overrides the team picked at upload for that row. Sizes for No T-shirt teams are cleared at import.
+- In the preview, **Clear a column** empties T-shirt size (or position, job description or work period) for the whole file, one team, or the selected rows. You can undo it until you confirm the upload, and it is logged once you do.
 - A table header row with `NAME`, `POSITION`, `EVENT JOB DESCRIPTION`, `WORK PERIOD`, `T-SHIRT SIZE`, then one Yes/No column per event day (`20 Dec`, `20-Dec`, real dates, `Day 1`…). Day headers can also sit on the row under a merged `AVAILABILITY` heading.
 - Shirt sizes are normalised to S, M, L, XL, XXL, XXXL (`2XL` becomes XXL). Work periods are normalised to *Before Event Only* or *Before & During Event*. Nigerian phone numbers are normalised to `+234…`.
 
@@ -88,7 +107,10 @@ The importer reads the *FLYTIME ACCREDITATION – 2026* layout and tolerates sma
 
 - **Accreditor scope:** Accreditors see all groups.
 - **Shirt size handed out:** recorded on the shirt flag. It defaults to the submitted size, and the Accreditor can change it before tapping.
-- **Walk-ups:** only Admins can add them, with a reason and a zone (F22).
+- **Walk-ups:** only Admins can add them, with a team, a reason and a zone (F22).
+- **Teams and companies:** each team works for one company. If an uploaded file's company differs from the team's company, the preview flags it.
+- **New people in a published submission** show as Pending and become visible to Accreditors as soon as they are zoned. Nobody needs to publish again.
+- **Duplicate check for Team Leads:** a match outside their teams shows only the name, team and company.
 - **Offline:** the app needs a connection. A weak-connection banner appears, and *Mark attended* retries once safely, so a retry never double-counts.
 - **Data retention:** the Admin sets a retention date. Once it has passed, *Event → Delete personal data* replaces names and job details and deletes the stored files. Counts and the audit log are kept.
 - **Days and time zone:** "today" uses `EVENT_TZ`. Accreditors can choose another day for dry runs, and the screen warns when the chosen day is not today.
@@ -102,10 +124,10 @@ server/
   auth.js                sessions, password hashing, role checks
   importer.js            Excel parsing, validation, re-upload merge
   model.js               visibility rule and shared queries
-  routes/                admin, review (zones/uploads/submissions), accredit, reports
+  routes/                admin, review (zones/uploads/submissions), teams (teams/entries/Team Lead views), accredit, reports
   template.js, seed.js   template builder and demo data
 client/src/              React app (Vite)
-test/api.test.js         end-to-end API tests
+test/                    API tests (api.test.js: core PRD; teams.test.js: section 13 acceptance examples)
 samples/                 blank template and two sample company files
 ```
 

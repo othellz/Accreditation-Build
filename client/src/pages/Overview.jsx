@@ -20,6 +20,7 @@ function OverviewInner() {
   const totalSubs = (s.uploaded || 0) + (s.in_review || 0) + (s.published || 0);
   const steps = [
     { done: event.days.length > 0 && event.groups.length > 0, label: 'Event days and groups', to: '/settings' },
+    { done: data.activeTeams > 0, label: 'Teams created', to: '/teams' },
     { done: (data.users.reviewer || 0) + (data.users.accreditor || 0) > 0, label: 'Invite Reviewer and Accreditors', to: '/users' },
     { done: data.activeZones > 0, label: 'Zones defined', to: '/zones' },
     { done: totalSubs > 0, label: 'Company files uploaded', to: '/upload' },
@@ -32,7 +33,10 @@ function OverviewInner() {
           <h1>Overview</h1>
           <p className="muted">{data.event.name} · {event.days.length} days{event.days.length ? `, ${fmtDate(event.days[0].date)} – ${fmtDate(event.days[event.days.length - 1].date)}` : ''}</p>
         </div>
-        <Link to="/upload" className="btn btn-primary">Upload submission</Link>
+        <div className="row gap-sm wrap">
+          <Link to="/add" className="btn">+ Add person</Link>
+          <Link to="/upload" className="btn btn-primary">Upload submission</Link>
+        </div>
       </div>
       {data.retentionPassed && <div className="note note-warn">The retention date has passed. <Link to="/settings">Delete personal data</Link>.</div>}
 
@@ -53,6 +57,7 @@ function OverviewInner() {
           </div>
           <Progress value={s.published || 0} total={totalSubs} />
           <p className="small muted">{s.published || 0} of {totalSubs} published · <Link to="/review">Open review queue</Link></p>
+          {data.drafts > 0 && <p className="small">{data.drafts} individual {data.drafts === 1 ? 'entry is' : 'entries are'} still in draft. <Link to="/teams">See teams</Link></p>}
         </section>
         <section className="card">
           <h2>Getting ready</h2>
@@ -77,7 +82,7 @@ function OverviewInner() {
             </tbody>
           </table>
         </div>
-        <Link to="/reconcile">Open reconciliation →</Link>
+        <div className="row gap wrap"><Link to="/reconcile">Open reconciliation →</Link><Link to="/audit">Audit log →</Link></div>
       </section>
     </div>
   );

@@ -1,4 +1,4 @@
-export const ROLES = ['accreditor', 'reviewer', 'admin'];
+export const ROLES = ['accreditor', 'reviewer', 'admin', 'team_lead'];
 export const SHIRT_SIZES = ['S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
 export const WORK_PERIODS = ['Before Event Only', 'Before & During Event'];
 

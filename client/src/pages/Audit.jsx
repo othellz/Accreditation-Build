@@ -5,6 +5,7 @@ import { fmtDateTime } from '../format.js';
 
 const FILTERS = [
   ['', 'Everything'], ['submission', 'Uploads and publishing'], ['attendee', 'Zones, removals, restores'],
+  ['entry', 'Individual entries'], ['team', 'Teams and T-shirt rules'], ['column', 'Clear column'],
   ['attendance', 'Check-ins and reversals'], ['shirt', 'Shirts'], ['zone', 'Zone definitions'], ['user', 'Users'], ['day', 'Day close / reopen'],
 ];
 
@@ -19,6 +20,10 @@ function describe(row) {
   if (d.reason) extra.push(`reason: ${d.reason}`);
   if (d.new !== undefined) extra.push(`${d.new} new, ${d.changed} changed, ${d.missing} missing`);
   if (d.role) extra.push(d.role);
+  if (d.team && !who.includes(d.team)) extra.push(`team ${d.team}`);
+  if (d.column) extra.push(`${d.column}: ${d.cleared} cleared (${d.scope || d.file})`);
+  if (d.shirtRequired !== undefined) extra.push(d.shirtRequired ? 'T-shirts on' : `No T-shirt${d.cleared ? `, ${d.cleared} sizes cleared` : ''}`);
+  if (d.to && Array.isArray(d.to)) extra.push(`teams: ${d.to.join(', ') || 'none'}`);
   return [who, ...extra].filter(Boolean).join(' · ');
 }
 

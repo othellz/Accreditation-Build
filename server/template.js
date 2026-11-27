@@ -8,7 +8,7 @@ const fmtDay = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB',
  * title, header block (company, team lead, contact), then one row per person with
  * Work period / T-shirt size dropdowns and a Yes/No column per event day.
  */
-export async function buildTemplate({ title = 'FLYTIME ACCREDITATION – 2026', company = '', teamLead = '', contact = '', days = [], people = [], rows = 800 }) {
+export async function buildTemplate({ title = 'FLYTIME ACCREDITATION – 2026', company = '', teamLead = '', contact = '', days = [], people = [], rows = 800, teamColumn = true }) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Accreditation');
   ws.getCell('A1').value = title;
@@ -18,11 +18,15 @@ export async function buildTemplate({ title = 'FLYTIME ACCREDITATION – 2026', 
   ws.getCell('A5').value = 'CONTACT NUMBER:'; ws.getCell('C5').value = contact;
   ['A3', 'A4', 'A5'].forEach((c) => { ws.getCell(c).font = { bold: true }; });
 
-  const headers = ['S/N', 'NAME', 'POSITION', 'EVENT JOB DESCRIPTION', 'WORK PERIOD', 'T-SHIRT SIZE', ...days.map(fmtDay)];
+  // TEAM is optional: when filled it overrides the team picked at upload for that row.
+  const base = ['S/N', 'NAME', 'POSITION', 'EVENT JOB DESCRIPTION', 'WORK PERIOD', 'T-SHIRT SIZE'];
+  if (teamColumn) base.push('TEAM');
+  const firstDay = base.length + 1;
+  const headers = [...base, ...days.map(fmtDay)];
   const hr = ws.getRow(7);
   hr.values = headers;
   hr.font = { bold: true };
-  ws.columns = headers.map((h, i) => ({ width: [6, 28, 22, 36, 22, 13][i] ?? 10 }));
+  ws.columns = headers.map((h, i) => ({ width: [6, 28, 22, 36, 22, 13, 18][i] ?? 10 }));
 
   const total = Math.max(rows, people.length);
   for (let i = 0; i < total; i++) {
@@ -35,11 +39,12 @@ export async function buildTemplate({ title = 'FLYTIME ACCREDITATION – 2026', 
       r.getCell(4).value = p.job;
       r.getCell(5).value = p.period;
       r.getCell(6).value = p.size;
-      days.forEach((_, d) => { r.getCell(7 + d).value = p.days?.[d] === false ? 'No' : 'Yes'; });
+      if (teamColumn && p.team) r.getCell(7).value = p.team;
+      days.forEach((_, d) => { r.getCell(firstDay + d).value = p.days?.[d] === false ? 'No' : 'Yes'; });
     }
     r.getCell(5).dataValidation = { type: 'list', allowBlank: true, formulae: [`"${WORK_PERIODS.join(',')}"`] };
     r.getCell(6).dataValidation = { type: 'list', allowBlank: true, formulae: [`"${SHIRT_SIZES.join(',')}"`] };
-    days.forEach((_, d) => { r.getCell(7 + d).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Yes,No"'] }; });
+    days.forEach((_, d) => { r.getCell(firstDay + d).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Yes,No"'] }; });
   }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

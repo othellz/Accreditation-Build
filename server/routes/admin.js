@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireRole, randomToken, hashPassword, verifyPassword, createSession, destroySession, requireAuth } from '../auth.js';
 import { tx } from '../db.js';
 import { HttpError, ROLES, audit, cleanText, intParam, nowISO, todayISO } from '../util.js';
-import { getEvent, requireEvent, getDays, defaultDay, getDay } from '../model.js';
+import { getEvent, requireEvent, getDays, defaultDay, getDay, teamScope } from '../model.js';
 import { buildReconciliation } from './reports.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -117,7 +117,12 @@ export function eventRoutes(db) {
     const days = getDays(db, ev.id);
     const groups = db.prepare('SELECT id, name, archived FROM groups WHERE event_id = ? ORDER BY id').all(ev.id);
     const zones = db.prepare('SELECT * FROM zones WHERE event_id = ? ORDER BY number').all(ev.id);
-    res.json({ event: ev, days, groups, zones, defaultDayId: defaultDay(days)?.id ?? null, today: todayISO() });
+    // Team Leads only receive their assigned teams.
+    const scope = teamScope(db, req.user);
+    const teams = db.prepare(`SELECT t.id, t.name, t.company, t.group_id, g.name AS group_name, t.shirt_required, t.archived
+      FROM teams t JOIN groups g ON g.id = t.group_id WHERE t.event_id = ? ORDER BY g.id, t.name`).all(ev.id)
+      .filter((t) => !scope || scope.includes(t.id));
+    res.json({ event: ev, days, groups, zones, teams, defaultDayId: defaultDay(days)?.id ?? null, today: todayISO() });
   });
 
   r.post('/event', admin, (req, res) => {
@@ -219,9 +224,33 @@ export function eventRoutes(db) {
   });
 
   // Users and roles (F3). Invites are links the Admin shares; there is no mail server in v1.
+  function checkTeams(raw) {
+    const ev = requireEvent(db);
+    const ids = [...new Set((Array.isArray(raw) ? raw : []).map(Number).filter(Number.isInteger))];
+    if (!ids.length) throw new HttpError(400, 'Pick at least one team for a Team Lead');
+    const found = db.prepare(`SELECT id FROM teams WHERE event_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(ev.id, ...ids);
+    if (found.length !== ids.length) throw new HttpError(400, 'Unknown team');
+    return ids;
+  }
+  function setTeams(userId, ids) {
+    db.prepare('DELETE FROM user_teams WHERE user_id = ?').run(userId);
+    const ins = db.prepare('INSERT INTO user_teams (user_id, team_id) VALUES (?,?)');
+    for (const t of ids) ins.run(userId, t);
+  }
+  function teamNames(ids) {
+    if (!ids.length) return [];
+    return db.prepare(`SELECT name FROM teams WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map((t) => t.name);
+  }
+
   r.get('/users', admin, (_req, res) => {
+    const teams = new Map();
+    for (const r of db.prepare('SELECT user_id, team_id FROM user_teams').all()) {
+      if (!teams.has(r.user_id)) teams.set(r.user_id, []);
+      teams.get(r.user_id).push(r.team_id);
+    }
     res.json(db.prepare(`SELECT id, email, name, role, active, created_at,
-      CASE WHEN password_hash IS NULL THEN invite_token END AS invite_token FROM users ORDER BY role, email`).all());
+      CASE WHEN password_hash IS NULL THEN invite_token END AS invite_token FROM users ORDER BY role, email`).all()
+      .map((u) => ({ ...u, teams: teams.get(u.id) || [] })));
   });
 
   r.post('/users', admin, (req, res) => {
@@ -229,12 +258,18 @@ export function eventRoutes(db) {
     const role = req.body?.role;
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, 'Enter a valid email');
     if (!ROLES.includes(role)) throw new HttpError(400, 'Pick a role');
+    const teamIds = role === 'team_lead' ? checkTeams(req.body?.teams) : [];
     const token = randomToken();
     try {
-      const info = db.prepare('INSERT INTO users (email, name, role, invite_token) VALUES (?,?,?,?)')
-        .run(email, cleanText(req.body?.name), role, token);
-      audit(db, req.user.id, 'user.invited', 'user', Number(info.lastInsertRowid), { email, role });
-      res.json({ id: Number(info.lastInsertRowid), inviteToken: token });
+      const id = tx(db, () => {
+        const info = db.prepare('INSERT INTO users (email, name, role, invite_token) VALUES (?,?,?,?)')
+          .run(email, cleanText(req.body?.name), role, token);
+        const uid = Number(info.lastInsertRowid);
+        setTeams(uid, teamIds);
+        audit(db, req.user.id, 'user.invited', 'user', uid, { email, role, teams: teamNames(teamIds) });
+        return uid;
+      });
+      res.json({ id, inviteToken: token });
     } catch (e) {
       if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'This email already has an account');
       throw e;
@@ -250,9 +285,22 @@ export function eventRoutes(db) {
     const name = req.body?.name !== undefined ? cleanText(req.body.name) : u.name;
     if (!ROLES.includes(role)) throw new HttpError(400, 'Pick a role');
     if (id === req.user.id && (role !== 'admin' || !active)) throw new HttpError(400, 'You cannot remove your own Admin access');
-    db.prepare('UPDATE users SET role = ?, active = ?, name = ? WHERE id = ?').run(role, active, name, id);
-    if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    audit(db, req.user.id, 'user.updated', 'user', id, { from: { role: u.role, active: u.active }, to: { role, active } });
+    const before = db.prepare('SELECT team_id FROM user_teams WHERE user_id = ?').all(id).map((r) => r.team_id);
+    let teamIds = before;
+    if (role === 'team_lead') teamIds = req.body?.teams !== undefined || u.role !== 'team_lead' ? checkTeams(req.body?.teams) : before;
+    else teamIds = [];
+    tx(db, () => {
+      db.prepare('UPDATE users SET role = ?, active = ?, name = ? WHERE id = ?').run(role, active, name, id);
+      if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      // Takes effect on the Team Lead's next request; their drafts for removed teams stay for the Admin.
+      setTeams(id, teamIds);
+      if (u.role !== role || u.active !== active || u.name !== name) {
+        audit(db, req.user.id, 'user.updated', 'user', id, { email: u.email, from: { role: u.role, active: u.active }, to: { role, active } });
+      }
+      if ([...before].sort().join() !== [...teamIds].sort().join()) {
+        audit(db, req.user.id, 'user.teams_changed', 'user', id, { email: u.email, from: teamNames(before), to: teamNames(teamIds) });
+      }
+    });
     res.json({ ok: true });
   });
 
@@ -295,6 +343,7 @@ export function eventRoutes(db) {
       db.prepare(`UPDATE submissions SET team_lead = '', contact_number = '' WHERE event_id = ?`).run(ev.id);
       db.prepare(`DELETE FROM submission_files WHERE submission_id IN (SELECT id FROM submissions WHERE event_id = ?)`).run(ev.id);
       db.prepare('DELETE FROM pending_uploads WHERE event_id = ?').run(ev.id);
+      db.prepare('DELETE FROM entry_drafts WHERE event_id = ?').run(ev.id);
       audit(db, req.user.id, 'event.personal_data_purged', 'event', ev.id);
     });
     res.json({ ok: true });

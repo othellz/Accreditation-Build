@@ -14,7 +14,7 @@ export default function ReviewTable() {
   const toast = useToast();
   const { data, error, reload } = useLoad(() => get(`/submissions/${id}`), [id]);
   const [selected, setSelected] = useState(new Set());
-  const [filters, setFilters] = useState({ q: '', position: '', period: '', status: '' });
+  const [filters, setFilters] = useState({ q: '', position: '', period: '', status: '', team: '' });
   const [bulkZone, setBulkZone] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -24,11 +24,13 @@ export default function ReviewTable() {
 
   const attendees = data?.attendees || [];
   const positions = useMemo(() => [...new Set(attendees.map((a) => a.position).filter(Boolean))].sort(), [attendees]);
+  const teamNames = useMemo(() => [...new Set(attendees.map((a) => a.team).filter(Boolean))].sort(), [attendees]);
   const visible = useMemo(() => {
     const q = filters.q.trim().toLowerCase();
     return attendees.filter((a) => {
       if (q && !`${a.name} ${a.position} ${a.job_description}`.toLowerCase().includes(q)) return false;
       if (filters.position && a.position !== filters.position) return false;
+      if (filters.team && a.team !== filters.team) return false;
       if (filters.period && a.work_period !== filters.period) return false;
       if (filters.status === 'flagged') return !!a.import_flag || a.also_in.length > 0 || a.same_name > 0 || a.import_issues.length > 0;
       if (filters.status && a.status !== filters.status) return false;
@@ -93,8 +95,9 @@ export default function ReviewTable() {
       <div className="crumbs"><Link to="/review">← Review queue</Link></div>
       <div className="page-head">
         <div>
-          <h1>{s.company} <Badge kind={s.status === 'published' ? 'ok' : s.status === 'in_review' ? 'warn' : 'info'}>{STATUS_LABEL[s.status]}</Badge></h1>
-          <p className="muted">{s.group_name} · Team lead: {s.team_lead || '—'} · {s.contact_number || 'no number'}</p>
+          <h1>{s.kind === 'individual' ? `${s.team_name} — Individual entries` : s.company} <Badge kind={s.status === 'published' ? 'ok' : s.status === 'in_review' ? 'warn' : 'info'}>{STATUS_LABEL[s.status]}</Badge></h1>
+          <p className="muted">{s.kind === 'individual' ? `${s.group_name} · ${s.company} · people added one at a time by Team Leads and Admins`
+            : `${s.group_name} · Team lead: ${s.team_lead || '—'} · ${s.contact_number || 'no number'}`}</p>
         </div>
         <div className="publish-box">
           <div className="small"><b>{counts.zoned} of {active} zoned</b> · {counts.removed} removed</div>
@@ -119,6 +122,12 @@ export default function ReviewTable() {
           <option value="">All positions</option>
           {positions.map((p) => <option key={p}>{p}</option>)}
         </select>
+        {teamNames.length > 1 && (
+          <select value={filters.team} onChange={(e) => setFilters({ ...filters, team: e.target.value })} aria-label="Team">
+            <option value="">All teams</option>
+            {teamNames.map((t) => <option key={t}>{t}</option>)}
+          </select>
+        )}
         <select value={filters.period} onChange={(e) => setFilters({ ...filters, period: e.target.value })} aria-label="Work period">
           <option value="">All work periods</option>
           <option>Before Event Only</option>
@@ -153,6 +162,7 @@ export default function ReviewTable() {
             <tr>
               <th><input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} aria-label="Select all shown" /></th>
               <th>Name</th>
+              <th>Team</th>
               <th>Position</th>
               <th className="col-job">Job description</th>
               <th>Work period</th>
@@ -173,15 +183,17 @@ export default function ReviewTable() {
                     <div className="cell-name">{a.name}</div>
                     <div className="flags">
                       {a.import_flag && <Badge kind={a.import_flag === 'missing' ? 'error' : 'info'}>{FLAG_LABEL[a.import_flag]}</Badge>}
-                      {a.also_in.length > 0 && <Badge kind="warn" title="Same name submitted by another company. Keep one and remove the other.">Also in {a.also_in.join(', ')}</Badge>}
+                      {a.also_in.length > 0 && <Badge kind="warn" title="Same name listed elsewhere (team · company). Keep one and remove the other.">Also in {a.also_in.join(', ')}</Badge>}
                       {a.same_name > 0 && <Badge kind="warn" title="Same name twice in this company; use position to tell apart">Same name ×{a.same_name + 1}</Badge>}
                       {a.import_issues.length > 0 && <Badge kind="muted" title={a.import_issues.join('\n')}>Accepted with issues</Badge>}
+                      {a.added_by && <Badge kind="info" title="Entered individually">Added by {a.added_by}</Badge>}
                     </div>
                   </td>
+                  <td className="nowrap">{a.team || '—'}</td>
                   <td>{a.position}</td>
                   <td className="col-job">{a.job_description}</td>
                   <td className="nowrap">{a.work_period}</td>
-                  <td>{a.shirt_size}</td>
+                  <td>{a.shirt_required === 0 ? <span className="muted small nowrap">No T-shirt</span> : a.shirt_size || '—'}</td>
                   <td>
                     <div className="avail">
                       {days.map((d) => {

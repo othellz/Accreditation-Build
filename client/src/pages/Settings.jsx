@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { post, put, patch, download } from '../api.js';
 import { useSession } from '../App.jsx';
 import { useToast, ErrorNote, Badge } from '../ui.jsx';
@@ -26,6 +27,11 @@ export default function Settings() {
           <button className="btn" onClick={() => download('/export/full?format=xlsx')}>Export Excel</button>
           <button className="btn" onClick={() => download('/export/full?format=csv')}>Export CSV</button>
         </div>
+      </section>
+      <section className="card section">
+        <h2>Audit log</h2>
+        <p className="muted small">Every upload, entry, zone change, removal, check-in, team change and clear-column action, with user and time.</p>
+        <div><Link className="btn" to="/audit">Open audit log</Link></div>
       </section>
       <Purge ev={ev} />
     </div>

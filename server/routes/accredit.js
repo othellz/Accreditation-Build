@@ -21,8 +21,8 @@ export function accreditRoutes(db) {
   }
 
   function loadVisible(ev, id) {
-    const a = db.prepare(`SELECT a.*, g.name AS group_name FROM attendees a
-      LEFT JOIN submissions s ON s.id = a.submission_id JOIN groups g ON g.id = a.group_id
+    const a = db.prepare(`SELECT a.*, g.name AS group_name, t.name AS team_name, COALESCE(t.shirt_required, 1) AS shirt_required FROM attendees a
+      LEFT JOIN submissions s ON s.id = a.submission_id JOIN groups g ON g.id = a.group_id LEFT JOIN teams t ON t.id = a.team_id
       WHERE a.id = ? AND a.event_id = ? AND ${VISIBLE_SQL}`).get(id, ev.id);
     if (!a) throw new HttpError(404, 'Not found. They may not be submitted, may have been removed, or are not yet published. Send them to the Reviewer or Admin.');
     return a;
@@ -46,6 +46,8 @@ export function accreditRoutes(db) {
       name: a.name,
       company: a.company,
       group: a.group_name,
+      team: a.team_name,
+      shirtRequired: !!a.shirt_required,
       position: a.position,
       jobDescription: a.job_description,
       workPeriod: a.work_period,
@@ -68,12 +70,13 @@ export function accreditRoutes(db) {
     const day = resolveDay(ev, req.query.dayId);
     const words = String(req.query.q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
     if (!words.length) return res.json({ results: [], day });
-    const conds = words.map(() => `(lower(a.name) LIKE ? OR lower(a.company) LIKE ? OR lower(a.position) LIKE ?)`).join(' AND ');
-    const params = words.flatMap((w) => { const p = `%${w.replace(/[%_]/g, '')}%`; return [p, p, p]; });
-    const rows = db.prepare(`SELECT a.id, a.name, a.company, a.position, a.shirt_size, z.number AS zone_number, z.name AS zone_name,
+    const conds = words.map(() => `(lower(a.name) LIKE ? OR lower(a.company) LIKE ? OR lower(a.position) LIKE ? OR lower(COALESCE(t.name, '')) LIKE ?)`).join(' AND ');
+    const params = words.flatMap((w) => { const p = `%${w.replace(/[%_]/g, '')}%`; return [p, p, p, p]; });
+    const rows = db.prepare(`SELECT a.id, a.name, a.company, a.position, a.shirt_size, t.name AS team, z.number AS zone_number, z.name AS zone_name,
         (SELECT 1 FROM attendance t WHERE t.attendee_id = a.id AND t.day_id = ?) AS attended,
         (SELECT 1 FROM shirt_collections sc WHERE sc.attendee_id = a.id) AS shirt
       FROM attendees a LEFT JOIN submissions s ON s.id = a.submission_id JOIN zones z ON z.id = a.zone_id
+      LEFT JOIN teams t ON t.id = a.team_id
       WHERE a.event_id = ? AND ${VISIBLE_SQL} AND ${conds}
       ORDER BY (lower(a.name) LIKE ?) DESC, a.name LIMIT 40`).all(day.id, ev.id, ...params, `${words[0]}%`);
     res.json({ results: rows.map((x) => ({ ...x, attended: !!x.attended, shirt: !!x.shirt })), day: { id: day.id, date: day.date } });
@@ -96,6 +99,7 @@ export function accreditRoutes(db) {
     const ev = requireEvent(db);
     const day = openDay(ev, req.body?.dayId);
     const a = loadVisible(ev, intParam(req.params.id));
+    if (!a.shirt_required) throw new HttpError(409, `No T-shirt: team ${a.team_name} does not receive shirts`);
     const size = req.body?.size ? normalizeShirtSize(req.body.size) : a.shirt_size;
     if (!size) throw new HttpError(400, 'Unknown shirt size');
     const info = db.prepare(`INSERT INTO shirt_collections (attendee_id, day_id, size, at, by_user) VALUES (?,?,?,?,?)

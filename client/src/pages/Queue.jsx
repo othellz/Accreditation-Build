@@ -30,10 +30,10 @@ export default function Queue() {
               <Link to={`/review/${s.id}`} key={s.id} className="queue-item card">
                 <div className="queue-main">
                   <div className="queue-title">
-                    <h3>{s.company}</h3>
+                    <h3>{s.kind === 'individual' ? <>{s.team_name} <span className="muted">· Individual entries</span></> : s.company}</h3>
                     <Badge kind={STATUS_KIND[s.status]}>{STATUS_LABEL[s.status]}</Badge>
                   </div>
-                  <div className="muted small">{s.group_name} · {s.team_lead || 'No team lead'} · updated {fmtDateTime(s.updated_at)}</div>
+                  <div className="muted small">{s.group_name} · {s.kind === 'individual' ? `${s.company} · added one by one` : s.team_lead || 'No team lead'} · updated {fmtDateTime(s.updated_at)}</div>
                 </div>
                 <div className="queue-progress">
                   <div className="small"><b>{s.zoned}</b> of {active} zoned</div>

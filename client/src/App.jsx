@@ -16,14 +16,25 @@ import Reconcile from './pages/Reconcile.jsx';
 import Users from './pages/Users.jsx';
 import Settings from './pages/Settings.jsx';
 import Audit from './pages/Audit.jsx';
+import Teams from './pages/Teams.jsx';
+import TeamDetail from './pages/TeamDetail.jsx';
+import AddPerson from './pages/AddPerson.jsx';
+import MyEntries from './pages/MyEntries.jsx';
+import Approved from './pages/Approved.jsx';
+import DailyStatus from './pages/DailyStatus.jsx';
 
 const SessionCtx = createContext(null);
 export const useSession = () => useContext(SessionCtx);
 
-const HOME = { admin: '/overview', reviewer: '/review', accreditor: '/accredit' };
+const HOME = { admin: '/overview', reviewer: '/review', accreditor: '/accredit', team_lead: '/entries' };
 
 const NAV = [
   { to: '/overview', label: 'Overview', roles: ['admin'] },
+  { to: '/entries', label: 'My entries', roles: ['team_lead'] },
+  { to: '/add', label: 'Add person', roles: ['team_lead'] },
+  { to: '/approved', label: 'Approved', roles: ['team_lead'] },
+  { to: '/status', label: 'Daily status', roles: ['team_lead'] },
+  { to: '/teams', label: 'Teams', roles: ['admin'] },
   { to: '/upload', label: 'Upload', roles: ['admin'] },
   { to: '/zones', label: 'Zones', roles: ['admin', 'reviewer'] },
   { to: '/review', label: 'Review', roles: ['admin', 'reviewer'] },
@@ -31,7 +42,6 @@ const NAV = [
   { to: '/reconcile', label: 'Reconciliation', roles: ['admin', 'reviewer'] },
   { to: '/users', label: 'Users', roles: ['admin'] },
   { to: '/settings', label: 'Event', roles: ['admin'] },
-  { to: '/audit', label: 'Audit log', roles: ['admin'] },
 ];
 
 function ConnectionBanner() {
@@ -106,7 +116,13 @@ export default function App() {
               {can(user, 'reviewer') && <Route path="/zones" element={<Zones />} />}
               {can(user, 'reviewer') && <Route path="/review" element={<Queue />} />}
               {can(user, 'reviewer') && <Route path="/review/:id" element={<ReviewTable />} />}
-              <Route path="/accredit" element={<Accredit />} />
+              {user.role !== 'team_lead' && <Route path="/accredit" element={<Accredit />} />}
+              {(can(user, 'team_lead')) && <Route path="/add" element={<AddPerson />} />}
+              {user.role === 'team_lead' && <Route path="/entries" element={<MyEntries />} />}
+              {user.role === 'team_lead' && <Route path="/approved" element={<Approved />} />}
+              {user.role === 'team_lead' && <Route path="/status" element={<DailyStatus />} />}
+              {can(user, 'admin') && <Route path="/teams" element={<Teams />} />}
+              {can(user, 'admin') && <Route path="/teams/:id" element={<TeamDetail />} />}
               {can(user, 'reviewer') && <Route path="/reconcile" element={<Reconcile />} />}
               {can(user, 'admin') && <Route path="/users" element={<Users />} />}
               {can(user, 'admin') && <Route path="/settings" element={<Settings />} />}

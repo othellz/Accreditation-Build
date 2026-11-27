@@ -22,6 +22,13 @@ function make(n, seed, roles, first = FIRST, last = LAST) {
   return out;
 }
 
+// Teams for the demo: [name, company, group index, receives T-shirts]
+export const SAMPLE_TEAMS = [
+  ['Production', 'Stagecraft Productions', 0, true],
+  ['Security', 'Stagecraft Productions', 0, false],
+  ['Brand Activation', 'Brightside Beverages', 1, true],
+];
+
 export function samplePeople() {
   return [
     {
@@ -29,18 +36,21 @@ export function samplePeople() {
       company: 'Stagecraft Productions',
       teamLead: 'Kunle Ajayi',
       contact: '0803 123 4567',
+      team: 'Production',
+      // Every sixth person works in Security (a No T-shirt team) via the TEAM column.
       people: make(24, 1, [
         ['Stage Manager', 'Runs the main stage changeovers'],
         ['Rigger', 'Truss and lighting rig setup, backstage'],
         ['Sound Engineer', 'Front of house mix and monitors'],
         ['Runner', 'Moves equipment between stores and stage'],
-      ]),
+      ]).map((p, i) => (i % 6 === 5 ? { ...p, position: 'Security Officer', job: 'Gate and crowd control at the stage barrier', team: 'Security' } : p)),
     },
     {
       file: 'Brightside_Beverages.xlsx',
       company: 'Brightside Beverages',
       teamLead: 'Ifeoma Obi',
       contact: '+234 812 555 0199',
+      team: 'Brand Activation',
       people: make(16, 4, [
         ['Brand Ambassador', 'Activation booth in the main arena'],
         ['Bar Supervisor', 'Manages the VIP bar'],

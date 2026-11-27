@@ -54,3 +54,38 @@ export function isVisible(db, attendeeId) {
   return !!db.prepare(`SELECT 1 FROM attendees a LEFT JOIN submissions s ON s.id = a.submission_id
     WHERE a.id = ? AND ${VISIBLE_SQL}`).get(attendeeId);
 }
+
+/** Teams a Team Lead oversees (read fresh on every request so changes apply at once); null = no team limit. */
+export function teamScope(db, user) {
+  if (user.role !== 'team_lead') return null;
+  return db.prepare(`SELECT ut.team_id FROM user_teams ut JOIN teams t ON t.id = ut.team_id WHERE ut.user_id = ?`)
+    .all(user.id).map((r) => r.team_id);
+}
+
+/** Load a team the user may work with. Writing needs an active (not archived) team. */
+export function teamForUser(db, eventId, user, teamId, { write = false } = {}) {
+  const team = db.prepare('SELECT * FROM teams WHERE id = ? AND event_id = ?').get(Number(teamId), eventId);
+  const scope = teamScope(db, user);
+  if (!team || (scope && !scope.includes(team.id))) throw new HttpError(404, 'Team not found');
+  if (write && team.archived) throw new HttpError(409, `Team ${team.name} is archived and cannot take new entries`);
+  return team;
+}
+
+/** SQL fragment + params limiting `alias.team_id` to the user's teams. */
+export function scopeSql(db, user, alias = 'a') {
+  const scope = teamScope(db, user);
+  if (!scope) return { sql: '1=1', params: [] };
+  if (!scope.length) return { sql: '0=1', params: [] };
+  return { sql: `${alias}.team_id IN (${scope.map(() => '?').join(',')})`, params: scope };
+}
+
+/** The team's "Individual entries" submission, created on first use. */
+export function individualSubmission(db, team) {
+  let sub = db.prepare(`SELECT * FROM submissions WHERE kind = 'individual' AND team_id = ?`).get(team.id);
+  if (!sub) {
+    const info = db.prepare(`INSERT INTO submissions (event_id, group_id, kind, team_id, company, company_key)
+      VALUES (?,?, 'individual', ?,?,?)`).run(team.event_id, team.group_id, team.id, team.company, `team:${team.id}`);
+    sub = db.prepare('SELECT * FROM submissions WHERE id = ?').get(Number(info.lastInsertRowid));
+  }
+  return sub;
+}

@@ -8,6 +8,7 @@ import { authRoutes, eventRoutes } from './routes/admin.js';
 import { zoneRoutes, uploadRoutes, submissionRoutes } from './routes/review.js';
 import { accreditRoutes } from './routes/accredit.js';
 import { reportRoutes } from './routes/reports.js';
+import { teamRoutes } from './routes/teams.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,6 +31,7 @@ export function createApp(db, { secureCookies = false, serveClient = true } = {}
   app.use('/api', submissionRoutes(db));
   app.use('/api', accreditRoutes(db));
   app.use('/api', reportRoutes(db));
+  app.use('/api', teamRoutes(db));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
   const dist = path.resolve(here, '../dist');
