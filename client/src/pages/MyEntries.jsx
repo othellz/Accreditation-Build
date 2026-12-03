@@ -58,6 +58,7 @@ export default function MyEntries() {
                 <div className="grow">
                   <div className="entry-name">{e.name} <Badge kind={kind}>{label}</Badge>{e.zone ? <span className="zone-pill">Z{e.zone}</span> : null}</div>
                   <div className="muted small">{e.team}{e.position ? ` · ${e.position}` : ''} · updated {fmtDateTime(e.updatedAt)}</div>
+                  {e.note && <div className="reviewer-note"><b>Reviewer note:</b> {e.note.text}</div>}
                 </div>
                 <div className="row gap-sm wrap">
                   {e.kind === 'draft' && <>

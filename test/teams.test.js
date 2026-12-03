@@ -261,3 +261,35 @@ test('teams: archive blocks new entries, delete only when empty; deactivated lea
   const team = await admin.get(`/api/teams/${T.Production}`);
   assert.ok(team.data.people.some((p) => p.added_by === 'prod@example.com'));
 });
+
+test('Reviewer edits work period, days and a note; Team Lead sees the note once decided', async () => {
+  const lead = new Client();
+  await invite(lead, 'notes@example.com', 'team_lead', [T.Production]);
+  const a = await lead.post('/api/entries', { teamId: T.Production, action: 'submit', data: entry({ name: 'Noted Person', workPeriod: 'Before Event Only' }) });
+  const b = await lead.post('/api/entries', { teamId: T.Production, action: 'submit', data: entry({ name: 'Removed Person' }) });
+  const id = a.data.attendeeId;
+  const [d1, d2] = ctx.days;
+  assert.equal((await lead.patch(`/api/attendees/${id}/review`, { note: 'x' })).status, 403);
+  const r = await reviewer.patch(`/api/attendees/${id}/review`, {
+    workPeriod: 'Before & During Event', availability: { [d1.id]: false, [d2.id]: true }, note: 'Approved for backstage on show days only',
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await reviewer.patch(`/api/attendees/${id}/review`, { workPeriod: 'Sometimes' })).status, 400);
+  const sub = (await reviewer.get('/api/submissions')).data.find((s) => s.kind === 'individual' && s.team_name === 'Production');
+  const p = (await reviewer.get(`/api/submissions/${sub.id}`)).data.attendees.find((x) => x.id === id);
+  assert.equal(p.work_period, 'Before & During Event');
+  assert.equal(p.availability[d1.id], false);
+  assert.equal(p.review_note, 'Approved for backstage on show days only');
+  // Not visible to the Team Lead while still in review.
+  assert.equal((await lead.get('/api/entries')).data.find((e) => e.id === id).note, null);
+  await reviewer.post('/api/attendees/bulk', { ids: [id], action: 'zone', zoneId: ctx.zones[0].id });
+  await reviewer.patch(`/api/attendees/${b.data.attendeeId}/review`, { note: 'Not needed on site' });
+  await reviewer.post('/api/attendees/bulk', { ids: [b.data.attendeeId], action: 'remove' });
+  const mine = (await lead.get('/api/entries')).data;
+  assert.equal(mine.find((e) => e.id === id).note.text, 'Approved for backstage on show days only');
+  assert.equal(mine.find((e) => e.id === b.data.attendeeId).status, 'not_approved');
+  assert.equal(mine.find((e) => e.id === b.data.attendeeId).note.text, 'Not needed on site');
+  const log = await admin.get('/api/audit?action=attendee.');
+  const actions = new Set(log.data.map((l) => l.action));
+  for (const x of ['attendee.work_period_changed', 'attendee.availability_changed', 'attendee.note_saved']) assert.ok(actions.has(x), x);
+});

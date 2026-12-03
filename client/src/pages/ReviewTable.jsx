@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { get, post, download } from '../api.js';
+import { get, post, patch, download } from '../api.js';
 import { useSession } from '../App.jsx';
-import { useLoad, useToast, ErrorNote, Badge, Progress } from '../ui.jsx';
+import { useLoad, useToast, ErrorNote, Badge, Progress, Modal } from '../ui.jsx';
 import { STATUS_LABEL, fmtDate, fmtDateTime, plural } from '../format.js';
 
 const STATUS_KIND = { pending: 'warn', zoned: 'ok', removed: 'muted' };
+const PERIODS = ['Before Event Only', 'Before & During Event'];
 const FLAG_LABEL = { new: 'New in latest file', changed: 'Changed in latest file', missing: 'Not in latest file' };
 
 export default function ReviewTable() {
@@ -17,6 +18,7 @@ export default function ReviewTable() {
   const [filters, setFilters] = useState({ q: '', position: '', period: '', status: '', team: '' });
   const [bulkZone, setBulkZone] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(null); // { kind: 'period' | 'days' | 'note', person }
 
   const zones = event.zones;
   const activeZones = zones.filter((z) => z.status === 'active');
@@ -66,6 +68,19 @@ export default function ReviewTable() {
       toast(e.message, 'error');
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Single-person edits by the Reviewer: work period, availability days, note.
+  const saveReview = async (person, body, msg) => {
+    try {
+      await patch(`/attendees/${person.id}/review`, body);
+      if (msg) toast(msg);
+      await reload();
+      return true;
+    } catch (e) {
+      toast(e.message, 'error');
+      return false;
     }
   };
 
@@ -171,6 +186,7 @@ export default function ReviewTable() {
               <th>Zone</th>
               <th>Status</th>
               <th />
+              <th>Note</th>
             </tr>
           </thead>
           <tbody>
@@ -178,8 +194,8 @@ export default function ReviewTable() {
               const zone = zoneById.get(a.zone_id);
               return (
                 <tr key={a.id} className={a.removed ? 'row-removed' : selected.has(a.id) ? 'row-selected' : ''}>
-                  <td><input type="checkbox" checked={selected.has(a.id)} onChange={() => toggle(a.id)} aria-label={`Select ${a.name}`} /></td>
-                  <td>
+                  <td className="cell-check"><input type="checkbox" checked={selected.has(a.id)} onChange={() => toggle(a.id)} aria-label={`Select ${a.name}`} /></td>
+                  <td className="cell-person">
                     <div className="cell-name">{a.name}</div>
                     <div className="flags">
                       {a.import_flag && <Badge kind={a.import_flag === 'missing' ? 'error' : 'info'}>{FLAG_LABEL[a.import_flag]}</Badge>}
@@ -189,20 +205,27 @@ export default function ReviewTable() {
                       {a.added_by && <Badge kind="info" title="Entered individually">Added by {a.added_by}</Badge>}
                     </div>
                   </td>
-                  <td className="nowrap">{a.team || '—'}</td>
-                  <td>{a.position}</td>
-                  <td className="col-job">{a.job_description}</td>
-                  <td className="nowrap">{a.work_period}</td>
-                  <td>{a.shirt_required === 0 ? <span className="muted small nowrap">No T-shirt</span> : a.shirt_size || '—'}</td>
-                  <td>
-                    <div className="avail">
-                      {days.map((d) => {
-                        const v = a.availability[d.id];
-                        return <span key={d.id} className={`dot ${v === true ? 'yes' : v === false ? 'no' : 'unk'}`} title={`${fmtDate(d.date)}: ${v === true ? 'Yes' : v === false ? 'No' : 'Unknown'}`} />;
-                      })}
-                    </div>
+                  <td className="nowrap" data-label="Team">{a.team || '—'}</td>
+                  <td data-label="Position">{a.position}</td>
+                  <td className="col-job" data-label="Job">{a.job_description}</td>
+                  <td data-label="Work period">
+                    <button className="cell-edit nowrap" onClick={() => setEditing({ kind: 'period', person: a })} title="Change work period">
+                      {a.work_period || 'Set…'} <span className="edit-ico" aria-hidden>✎</span>
+                    </button>
                   </td>
-                  <td>
+                  <td data-label="Shirt">{a.shirt_required === 0 ? <span className="muted small nowrap">No T-shirt</span> : a.shirt_size || '—'}</td>
+                  <td data-label="Days">
+                    <button className="cell-edit" onClick={() => setEditing({ kind: 'days', person: a })} title="Change days available" aria-label={`Days available for ${a.name}`}>
+                      <span className="avail">
+                        {days.map((d) => {
+                          const v = a.availability[d.id];
+                          return <span key={d.id} className={`dot ${v === true ? 'yes' : v === false ? 'no' : 'unk'}`} title={`${fmtDate(d.date)}: ${v === true ? 'Yes' : v === false ? 'No' : 'Unknown'}`} />;
+                        })}
+                      </span>
+                      <span className="edit-ico" aria-hidden>✎</span>
+                    </button>
+                  </td>
+                  <td data-label="Zone">
                     <select
                       className="zone-select"
                       value={a.zone_id || ''}
@@ -219,11 +242,16 @@ export default function ReviewTable() {
                       ))}
                     </select>
                   </td>
-                  <td><Badge kind={STATUS_KIND[a.status]}>{STATUS_LABEL[a.status]}</Badge></td>
-                  <td>
+                  <td data-label="Status"><Badge kind={STATUS_KIND[a.status]}>{STATUS_LABEL[a.status]}</Badge></td>
+                  <td className="cell-action">
                     {a.removed
                       ? <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => run([a.id], 'restore', {}, () => `${a.name} restored`)}>Restore</button>
                       : <button className="btn btn-sm btn-ghost text-danger" disabled={busy} onClick={() => run([a.id], 'remove', {}, () => `${a.name} removed`)}>Remove</button>}
+                  </td>
+                  <td className="cell-action">
+                    <button className={`btn btn-sm ${a.review_note ? 'btn-note-on' : 'btn-ghost'}`} onClick={() => setEditing({ kind: 'note', person: a })} title={a.review_note || 'Add a note for the Team Lead'}>
+                      {a.review_note ? '✎ Note ✓' : '✎ Note'}
+                    </button>
                   </td>
                 </tr>
               );
@@ -231,6 +259,27 @@ export default function ReviewTable() {
           </tbody>
         </table>
       </div>
+
+      {editing?.kind === 'period' && (
+        <Modal title={`Work period · ${editing.person.name}`} onClose={() => setEditing(null)}>
+          <div className="choice-list">
+            {PERIODS.map((p) => (
+              <button key={p} className={`choice ${editing.person.work_period === p ? 'on' : ''}`}
+                onClick={async () => { if (await saveReview(editing.person, { workPeriod: p }, `${editing.person.name}: ${p}`)) setEditing(null); }}>
+                <span className="choice-mark">{editing.person.work_period === p ? '●' : '○'}</span> {p}
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {editing?.kind === 'days' && (
+        <DaysModal person={attendees.find((x) => x.id === editing.person.id) || editing.person} days={days}
+          onToggle={(dayId, v) => saveReview(editing.person, { availability: { [dayId]: v } })} onClose={() => setEditing(null)} />
+      )}
+      {editing?.kind === 'note' && (
+        <NoteModal person={editing.person} onClose={() => setEditing(null)}
+          onSave={async (note) => { if (await saveReview(editing.person, { note }, note ? 'Note saved' : 'Note cleared')) setEditing(null); }} />
+      )}
 
       {data.files.length > 0 && (
         <section className="section">
@@ -247,5 +296,47 @@ export default function ReviewTable() {
         </section>
       )}
     </div>
+  );
+}
+
+/** All event days for one person; each tap saves straight away. */
+function DaysModal({ person, days, onToggle, onClose }) {
+  const [pending, setPending] = useState(null);
+  return (
+    <Modal title={`Days available · ${person.name}`} onClose={onClose}>
+      <p className="muted small">Tap a day to switch it between available and not available. Changes save straight away.</p>
+      <div className="choice-list">
+        {days.map((d, i) => {
+          const on = person.availability[d.id] === true;
+          return (
+            <button key={d.id} className={`choice ${on ? 'on' : ''}`} disabled={pending === d.id}
+              onClick={async () => { setPending(d.id); await onToggle(d.id, !on); setPending(null); }}>
+              <span className="choice-box" aria-hidden>{on ? '✓' : ''}</span>
+              <span className="grow">Day {i + 1} · {fmtDate(d.date)}</span>
+              <span className={on ? 'text-ok' : 'muted'}>{on ? 'Available' : 'Not available'}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="modal-foot"><button className="btn btn-primary" onClick={onClose}>Done</button></div>
+    </Modal>
+  );
+}
+
+function NoteModal({ person, onClose, onSave }) {
+  const [text, setText] = useState(person.review_note || '');
+  return (
+    <Modal title={`Note · ${person.name}`} onClose={onClose}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); onSave(text.trim()); }}>
+        <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} autoFocus
+          placeholder="e.g. Approved for backstage on show days only" aria-label="Note" />
+        <p className="muted small">The Team Lead who added this person sees the note in My entries once they are approved or removed.</p>
+        <div className="modal-foot">
+          {person.review_note && <button type="button" className="btn btn-ghost text-danger" onClick={() => onSave('')}>Clear note</button>}
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary">Save note</button>
+        </div>
+      </form>
+    </Modal>
   );
 }

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireRole } from '../auth.js';
 import { tx } from '../db.js';
-import { HttpError, audit, cleanText, intParam, nowISO, nameKey, normalizePhone, normalizeShirtSize, companyKey, SHIRT_SIZES } from '../util.js';
+import { HttpError, audit, cleanText, intParam, nowISO, nameKey, normalizePhone, normalizeShirtSize, normalizeWorkPeriod, companyKey, SHIRT_SIZES, WORK_PERIODS } from '../util.js';
 import { requireEvent, getDays, reviewStatus, submissionCounts } from '../model.js';
 import { parseWorkbook, validateRows, previewChanges, commitImport, uploadSubmission } from '../importer.js';
 import { CLEARABLE } from './teams.js';
@@ -247,7 +247,7 @@ export function submissionRoutes(db) {
       LEFT JOIN teams t ON t.id = s.team_id WHERE s.id = ? AND s.event_id = ?`).get(id, ev.id);
     if (!sub) throw new HttpError(404, 'Submission not found');
     const attendees = db.prepare(`SELECT a.id, a.name, a.position, a.job_description, a.work_period, a.shirt_size, a.zone_id,
-        a.removed, a.removed_at, a.import_flag, a.import_issues, a.name_key, a.team_id, t.name AS team, t.shirt_required,
+        a.removed, a.removed_at, a.import_flag, a.import_issues, a.name_key, a.team_id, a.review_note, a.review_note_at, t.name AS team, t.shirt_required,
         COALESCE(NULLIF(u.name, ''), u.email) AS added_by,
         (SELECT group_concat(COALESCE(ot.name, '—') || ' · ' || o.company, '|') FROM attendees o LEFT JOIN teams ot ON ot.id = o.team_id
            WHERE o.event_id = a.event_id AND o.name_key = a.name_key
@@ -306,6 +306,57 @@ export function submissionRoutes(db) {
   });
 
   // Zone, remove, restore — one person or many at once (F8–F10). Changes after publishing apply immediately.
+  // Reviewer edits work period, availability days or the note on one person. Applies immediately and is logged.
+  r.patch('/attendees/:id/review', reviewer, (req, res) => {
+    const ev = requireEvent(db);
+    const a = db.prepare('SELECT * FROM attendees WHERE id = ? AND event_id = ?').get(intParam(req.params.id), ev.id);
+    if (!a) throw new HttpError(404, 'Person not found');
+    const b = req.body || {};
+    const now = nowISO();
+    const out = tx(db, () => {
+      const changes = {};
+      if (b.workPeriod !== undefined) {
+        const wp = normalizeWorkPeriod(b.workPeriod);
+        if (!wp) throw new HttpError(400, `Work period must be ${WORK_PERIODS.join(' or ')}`);
+        if (wp !== a.work_period) {
+          db.prepare('UPDATE attendees SET work_period = ?, updated_at = ? WHERE id = ?').run(wp, now, a.id);
+          audit(db, req.user.id, 'attendee.work_period_changed', 'attendee', a.id, { name: a.name, from: a.work_period, to: wp });
+          changes.workPeriod = wp;
+        }
+      }
+      if (b.availability && typeof b.availability === 'object') {
+        const days = getDays(db, ev.id);
+        const before = new Map(db.prepare('SELECT day_id, available FROM availability WHERE attendee_id = ?').all(a.id).map((x) => [x.day_id, !!x.available]));
+        const set = db.prepare(`INSERT INTO availability (attendee_id, day_id, available) VALUES (?,?,?)
+          ON CONFLICT (attendee_id, day_id) DO UPDATE SET available = excluded.available`);
+        const changed = [];
+        for (const d of days) {
+          if (!(String(d.id) in b.availability)) continue;
+          const v = !!b.availability[d.id];
+          if ((before.get(d.id) ?? null) === v) continue;
+          set.run(a.id, d.id, v ? 1 : 0);
+          changed.push(`${d.date}: ${v ? 'Yes' : 'No'}`);
+        }
+        if (changed.length) {
+          db.prepare('UPDATE attendees SET updated_at = ? WHERE id = ?').run(now, a.id);
+          audit(db, req.user.id, 'attendee.availability_changed', 'attendee', a.id, { name: a.name, days: changed });
+          changes.availability = changed;
+        }
+      }
+      if (b.note !== undefined) {
+        const note = String(b.note || '').trim().slice(0, 1000);
+        if (note !== (a.review_note || '')) {
+          db.prepare('UPDATE attendees SET review_note = ?, review_note_at = ?, review_note_by = ? WHERE id = ?')
+            .run(note || null, note ? now : null, note ? req.user.id : null, a.id);
+          audit(db, req.user.id, note ? 'attendee.note_saved' : 'attendee.note_cleared', 'attendee', a.id, { name: a.name, note: note || undefined });
+          changes.note = note;
+        }
+      }
+      return changes;
+    });
+    res.json({ ok: true, changes: out });
+  });
+
   r.post('/attendees/bulk', reviewer, (req, res) => {
     const ev = requireEvent(db);
     const { ids, action, zoneId } = req.body || {};

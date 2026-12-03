@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS attendees (
   walkup_reason TEXT,
   created_by INTEGER REFERENCES users(id),     -- who entered the person individually
   reviewed_at TEXT,                            -- first zone/remove action by a Reviewer
+  review_note TEXT,                            -- Reviewer's note, shown to the Team Lead once decided
+  review_note_at TEXT,
+  review_note_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -273,12 +276,21 @@ function migrate(db) {
   }
 }
 
+/** Columns added after a table first shipped; safe to run on every start. */
+function addColumns(db) {
+  const cols = { attendees: ['review_note TEXT', 'review_note_at TEXT', 'review_note_by INTEGER REFERENCES users(id)'] };
+  for (const [table, defs] of Object.entries(cols)) {
+    for (const def of defs) if (!hasColumn(db, table, def.split(' ')[0])) db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`);
+  }
+}
+
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
   migrate(db);
+  addColumns(db);
   db.exec(INDEXES);
   return db;
 }

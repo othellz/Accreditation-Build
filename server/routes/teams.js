@@ -367,11 +367,14 @@ export function teamRoutes(db) {
       .map((d) => { const data = JSON.parse(d.data); return { kind: 'draft', id: d.id, teamId: d.team_id, team: d.team, name: data.name, position: data.position, status: 'draft', updatedAt: d.updated_at, editable: true }; });
     const ps = scopeSql(db, req.user, 'a');
     const people = db.prepare(`SELECT a.id, a.team_id, a.name, a.position, a.removed, a.reviewed_at, a.updated_at, t.name AS team, z.number AS zone_number,
+        a.review_note, a.review_note_at,
         CASE WHEN ${VISIBLE_SQL} THEN 1 ELSE 0 END AS visible
       FROM attendees a JOIN teams t ON t.id = a.team_id LEFT JOIN submissions s ON s.id = a.submission_id LEFT JOIN zones z ON z.id = a.zone_id
       WHERE a.event_id = ? AND a.created_by = ? AND ${ps.sql} ORDER BY a.updated_at DESC`).all(ev.id, req.user.id, ...ps.params)
       .map((a) => ({ kind: 'person', id: a.id, teamId: a.team_id, team: a.team, name: a.name, position: a.position, status: entryStatus(a),
-        zone: a.visible ? a.zone_number : null, updatedAt: a.updated_at, editable: !a.reviewed_at }));
+        zone: a.visible ? a.zone_number : null, updatedAt: a.updated_at, editable: !a.reviewed_at,
+        // The Reviewer's note is shared once a decision is made (approved or not approved).
+        note: ['approved', 'not_approved'].includes(entryStatus(a)) && a.review_note ? { text: a.review_note, at: a.review_note_at } : null }));
     res.json([...drafts, ...people]);
   });
 
