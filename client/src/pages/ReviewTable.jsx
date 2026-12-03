@@ -159,6 +159,7 @@ export default function ReviewTable() {
       </div>
 
       <div className={`bulk-bar ${selected.size ? 'on' : ''}`}>
+        <button className="btn btn-sm" onClick={toggleAll} disabled={!visible.length}>{allVisibleSelected ? 'Select none' : `Select all (${visible.length})`}</button>
         <span><b>{selected.size}</b> selected</span>
         <select value={bulkZone} onChange={(e) => setBulkZone(e.target.value)} aria-label="Zone for selected">
           <option value="">Zone…</option>
