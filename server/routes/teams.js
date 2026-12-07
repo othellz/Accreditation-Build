@@ -365,7 +365,8 @@ export function teamRoutes(db) {
     res.json({ draftId });
   });
 
-  // My entries: drafts and submitted people with their status (F39, no Reviewer notes).
+  // My entries: the Team Lead's drafts, plus everyone uploaded or added to their teams by anyone (Admin included),
+  // with status and the Reviewer's note once decided. Only the Team Lead's own unreviewed entries are editable.
   r.get('/entries', lead, (req, res) => {
     const ev = requireEvent(db);
     const scope = scopeSql(db, req.user, 'x');
@@ -373,14 +374,19 @@ export function teamRoutes(db) {
       WHERE x.event_id = ? AND x.created_by = ? AND ${scope.sql} ORDER BY x.updated_at DESC`).all(ev.id, req.user.id, ...scope.params)
       .map((d) => { const data = JSON.parse(d.data); return { kind: 'draft', id: d.id, teamId: d.team_id, team: d.team, name: data.name, position: data.position, status: 'draft', updatedAt: d.updated_at, editable: true }; });
     const ps = scopeSql(db, req.user, 'a');
-    const people = db.prepare(`SELECT a.id, a.team_id, a.name, a.company, a.position, a.removed, a.reviewed_at, a.updated_at, t.name AS team, z.number AS zone_number,
-        a.review_note, a.review_note_at, a.source,
+    // Team Leads see their whole teams; an Admin calling this sees only what they entered themselves.
+    const who = req.user.role === 'team_lead' ? '1=1' : 'a.created_by = ?';
+    const whoParams = req.user.role === 'team_lead' ? [] : [req.user.id];
+    const people = db.prepare(`SELECT a.id, a.team_id, a.name, a.company, a.position, a.removed, a.reviewed_at, a.updated_at, a.created_by,
+        t.name AS team, z.number AS zone_number, a.review_note, a.review_note_at, a.source, COALESCE(NULLIF(u.name, ''), u.email) AS added_by,
         CASE WHEN ${VISIBLE_SQL} THEN 1 ELSE 0 END AS visible
       FROM attendees a JOIN teams t ON t.id = a.team_id LEFT JOIN submissions s ON s.id = a.submission_id LEFT JOIN zones z ON z.id = a.zone_id
-      WHERE a.event_id = ? AND a.created_by = ? AND ${ps.sql} ORDER BY a.updated_at DESC`).all(ev.id, req.user.id, ...ps.params)
+      LEFT JOIN users u ON u.id = a.created_by
+      WHERE a.event_id = ? AND a.walkup_reason IS NULL AND ${who} AND ${ps.sql} ORDER BY a.updated_at DESC, a.id DESC`).all(ev.id, ...whoParams, ...ps.params)
       .map((a) => ({ kind: 'person', id: a.id, teamId: a.team_id, team: a.team, name: a.name, company: a.company, position: a.position, status: entryStatus(a),
-        uploaded: a.source === 'upload',
-        zone: a.visible ? a.zone_number : null, updatedAt: a.updated_at, editable: !a.reviewed_at,
+        uploaded: a.source === 'upload' || (!a.source && !a.created_by),
+        mine: a.created_by === req.user.id, addedBy: a.created_by === req.user.id ? null : a.added_by || null,
+        zone: a.visible ? a.zone_number : null, updatedAt: a.updated_at, editable: a.created_by === req.user.id && !a.reviewed_at,
         // The Reviewer's note is shared once a decision is made (approved or not approved).
         note: ['approved', 'not_approved'].includes(entryStatus(a)) && a.review_note ? { text: a.review_note, at: a.review_note_at } : null }));
     res.json([...drafts, ...people]);

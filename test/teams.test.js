@@ -228,6 +228,15 @@ test('upload: one team, several companies; Team Leads upload to their own teams;
   // Security does not receive T-shirts: sizes in its files are cleared at import.
   const sec = await admin.upload(await buildTemplate({ days: SAMPLE_DAYS, rows: 1, people: [{ name: 'Gate Guard', company: 'Shield Guard', position: 'Guard', job: 'x', period: 'Before Event Only', size: 'XL' }] }), 'sec.xlsx', T.Security);
   assert.equal(sec.data.rows[0].shirtSize, '');
+  // An Admin uploading on a Team Lead's behalf: the Team Lead sees those people in My entries, view only.
+  assert.equal((await admin.post(`/api/uploads/${sec.data.id}/confirm`, { rows: sec.data.rows.map((r) => ({ ...r, decision: r.issues.length ? 'accept' : 'import' })) })).status, 200);
+  const both = (await leadBoth.get('/api/entries')).data.find((e) => e.name === 'Gate Guard');
+  assert.ok(both, 'admin upload visible to the Team Lead of that team');
+  assert.equal(both.uploaded, true);
+  assert.equal(both.addedBy, 'admin@example.com');
+  assert.equal(both.editable, false);
+  assert.equal((await leadBoth.put(`/api/entries/people/${both.id}`, { data: entry({ name: 'Gate Guard' }) })).status, 404);
+  assert.ok(!(await leadProd.get('/api/entries')).data.some((e) => e.name === 'Gate Guard'), 'not visible outside the team');
 
   // Team page clear-column on selected people only; required columns are never offered.
   const team = await admin.get(`/api/teams/${T.Production}`);

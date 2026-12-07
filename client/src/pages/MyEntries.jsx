@@ -13,6 +13,7 @@ export default function MyEntries() {
   const { data, error, reload } = useLoad(() => get('/entries'), []);
   const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
+  const [onlyMine, setOnlyMine] = useState(false);
 
   const act = async (fn, msg) => {
     setBusy(true);
@@ -27,7 +28,7 @@ export default function MyEntries() {
     act(() => put(`/entries/drafts/${e.id}`, { action: 'submit', teamId: d.teamId, data: d.data }), `${e.name} submitted for review`);
   };
 
-  const rows = (data || []).filter((e) => !filter || e.status === filter);
+  const rows = (data || []).filter((e) => (!filter || e.status === filter) && (!onlyMine || e.kind === 'draft' || e.mine));
   const count = (s) => (data || []).filter((e) => e.status === s).length;
 
   return (
@@ -35,7 +36,7 @@ export default function MyEntries() {
       <div className="page-head">
         <div>
           <h1>My entries</h1>
-          <p className="muted">People you added or uploaded to {event.teams.map((t) => t.name).join(', ') || 'your teams'}. You can edit or withdraw an entry until the Reviewer acts on it.</p>
+          <p className="muted">Everyone added or uploaded to {event.teams.map((t) => t.name).join(', ') || 'your teams'}, by you or an Admin, with their status. You can edit or withdraw your own entries until the Reviewer acts on them.</p>
         </div>
         <div className="row gap-sm wrap">
           <Link to="/upload" className="btn">Upload file</Link>
@@ -49,6 +50,7 @@ export default function MyEntries() {
           </button>
         ))}
       </div>
+      <label className="check small"><input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} /> Only people I added</label>
       <ErrorNote error={error} />
       {data && data.length === 0 && <Empty>No entries yet. <Link to="/add">Add your first person</Link>.</Empty>}
       {data && data.length > 0 && rows.length === 0 && <Empty>Nothing here.</Empty>}
@@ -59,7 +61,7 @@ export default function MyEntries() {
             return (
               <div key={`${e.kind}-${e.id}`} className="card entry-row">
                 <div className="grow">
-                  <div className="entry-name">{e.name} <Badge kind={kind}>{label}</Badge>{e.uploaded && <Badge>Uploaded</Badge>}{e.zone ? <span className="zone-pill">Z{e.zone}</span> : null}</div>
+                  <div className="entry-name">{e.name} <Badge kind={kind}>{label}</Badge>{e.uploaded && !e.addedBy && <Badge>Uploaded</Badge>}{e.addedBy && <Badge kind="info">{e.uploaded ? 'Uploaded' : 'Added'} by {e.addedBy}</Badge>}{e.zone ? <span className="zone-pill">Z{e.zone}</span> : null}</div>
                   <div className="muted small">{e.team}{e.company ? ` · ${e.company}` : ''}{e.position ? ` · ${e.position}` : ''} · updated {fmtDateTime(e.updatedAt)}</div>
                   {e.note && <div className="reviewer-note"><b>Reviewer note:</b> {e.note.text}</div>}
                 </div>
@@ -73,7 +75,8 @@ export default function MyEntries() {
                     <Link className="btn btn-sm" to={`/add?person=${e.id}`}>Edit</Link>
                     <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => withdraw(e)}>Withdraw</button>
                   </>}
-                  {e.kind === 'person' && !e.editable && <span className="muted small">Reviewed — ask the Reviewer to change</span>}
+                  {e.kind === 'person' && !e.editable && e.mine && <span className="muted small">Reviewed — ask the Reviewer to change</span>}
+                  {e.kind === 'person' && !e.mine && <span className="muted small">View only</span>}
                 </div>
               </div>
             );
