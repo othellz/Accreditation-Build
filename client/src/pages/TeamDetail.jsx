@@ -61,7 +61,7 @@ export default function TeamDetail() {
       <div className="page-head">
         <div>
           <h1>{team.name} {team.archived ? <Badge kind="muted">Archived</Badge> : null}</h1>
-          <p className="muted">{team.group_name} · {team.company} · {people.length} people</p>
+          <p className="muted">{team.group_name} · {people.length} people from {new Set(people.map((p) => p.company)).size} {new Set(people.map((p) => p.company)).size === 1 ? 'company' : 'companies'}</p>
         </div>
         <div className="row gap-sm wrap">
           {!team.archived && <Link className="btn btn-primary" to={`/add?team=${team.id}&back=${back}`}>+ Add person</Link>}
@@ -130,7 +130,7 @@ export default function TeamDetail() {
                   return (
                     <tr key={p.id} className={p.removed ? 'row-removed' : selected.has(p.id) ? 'row-selected' : ''}>
                       <td><input type="checkbox" checked={selected.has(p.id)} onChange={() => toggle(p.id)} aria-label={`Select ${p.name}`} /></td>
-                      <td className="cell-name">{p.name}{p.company !== team.company && <div className="muted small">{p.company}</div>}</td>
+                      <td className="cell-name">{p.name}<div className="muted small">{p.company}</div></td>
                       <td>{p.position}</td>
                       <td className="nowrap">{p.work_period || '—'}</td>
                       <td>{team.shirt_required ? (p.shirt_size || <span className="text-warn">—</span>) : <span className="muted">No T-shirt</span>}</td>
@@ -164,7 +164,7 @@ function ClearColumn({ team, people, selected, column, onClose, onDone }) {
   return (
     <Modal title={`Clear ${COLUMNS[column]}`} onClose={onClose}>
       <p>This empties <b>{count}</b> {COLUMNS[column].toLowerCase()} {count === 1 ? 'cell' : 'cells'} for <b>{scopeIds ? `${scopeIds.length} selected people` : `everyone in ${team.name}`}</b>.</p>
-      <p className="muted small">The change is logged. To undo it, edit the people again or re-upload the company file.</p>
+      <p className="muted small">The change is logged. To undo it, edit the people again or upload the file again.</p>
       <ErrorNote error={error} />
       <div className="modal-foot"><button className="btn btn-ghost" onClick={onClose}>Cancel</button><button className="btn btn-danger" disabled={!count} onClick={go}>Clear {count}</button></div>
     </Modal>

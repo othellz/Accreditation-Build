@@ -3,8 +3,8 @@ import multer from 'multer';
 import { requireRole } from '../auth.js';
 import { tx } from '../db.js';
 import { HttpError, audit, cleanText, intParam, nowISO, nameKey, normalizePhone, normalizeShirtSize, normalizeWorkPeriod, companyKey, SHIRT_SIZES, WORK_PERIODS } from '../util.js';
-import { requireEvent, getDays, reviewStatus, submissionCounts } from '../model.js';
-import { parseWorkbook, validateRows, previewChanges, commitImport, uploadSubmission } from '../importer.js';
+import { requireEvent, getDays, reviewStatus, submissionCounts, teamForUser } from '../model.js';
+import { parseWorkbook, validateRows, previewChanges, commitImport } from '../importer.js';
 import { CLEARABLE } from './teams.js';
 import { buildTemplate } from '../template.js';
 
@@ -77,6 +77,8 @@ export function zoneRoutes(db) {
 export function uploadRoutes(db) {
   const r = Router();
   const admin = requireRole();
+  // Admins upload to any team; Team Leads to their own teams. Every upload goes to the Reviewer.
+  const uploader = requireRole('team_lead');
 
   function activeTeam(ev, teamId) {
     const team = db.prepare('SELECT * FROM teams WHERE id = ? AND event_id = ? AND archived = 0').get(Number(teamId), ev.id);
@@ -84,70 +86,61 @@ export function uploadRoutes(db) {
     return team;
   }
 
-  function previewResponse(ev, pendingId, parsed, teamId, filename) {
-    const team = activeTeam(ev, teamId);
-    const own = uploadSubmission(db, ev.id, parsed.company);
-    const rows = validateRows(db, ev.id, { company: parsed.company, defaultTeamId: team.id, rows: parsed.rows, ownSubmissionId: own?.id ?? null });
-    const changes = previewChanges(db, ev.id, parsed.company, rows);
-    const warnings = [...parsed.warnings];
-    if (parsed.company && companyKey(parsed.company) !== companyKey(team.company)) {
-      warnings.unshift(`This file is for ${parsed.company}, but team ${team.name} belongs to ${team.company}. Check the team, or the company name.`);
-    }
+  function ownPending(ev, req) {
+    const p = db.prepare('SELECT * FROM pending_uploads WHERE id = ? AND event_id = ?').get(intParam(req.params.id), ev.id);
+    if (!p || (req.user.role !== 'admin' && p.created_by !== req.user.id)) throw new HttpError(404, 'Preview expired. Upload the file again.');
+    return p;
+  }
+
+  function previewResponse(team, pendingId, parsed, filename) {
+    const rows = validateRows(db, team.event_id, { team, rows: parsed.rows });
+    const changes = previewChanges(db, team, rows);
     return {
       id: pendingId,
       filename,
       teamId: team.id,
-      company: parsed.company,
+      team: { id: team.id, name: team.name, shirtRequired: !!team.shirt_required },
       teamLead: parsed.teamLead,
       contactNumber: parsed.contactNumber,
       dayIds: parsed.dayIds,
-      warnings,
+      warnings: parsed.warnings,
       rows: rows.map((row, i) => ({ ...row, status: changes.statuses[i] })),
-      existingSubmission: changes.existingSubmission,
-      missing: changes.missing,
+      existingTeam: changes.existingTeam,
     };
   }
 
   // Step 1: parse the file and show the preview. Nothing is saved to the attendee list yet.
-  r.post('/uploads', admin, upload.single('file'), async (req, res) => {
+  r.post('/uploads', uploader, upload.single('file'), async (req, res) => {
     const ev = requireEvent(db);
     if (!req.file) throw new HttpError(400, 'Choose an Excel file');
-    const team = activeTeam(ev, intParam(req.body?.teamId, 'team'));
-    const days = getDays(db, ev.id);
-    const parsed = await parseWorkbook(req.file.buffer, days);
+    const team = teamForUser(db, ev.id, req.user, intParam(req.body?.teamId, 'team'), { write: true });
+    const parsed = await parseWorkbook(req.file.buffer, getDays(db, ev.id));
     if (parsed.rows.length === 0) throw new HttpError(400, 'No people found in this file');
-    if (!parsed.company) parsed.company = team.company;
     parsed.teamId = team.id;
     const info = db.prepare('INSERT INTO pending_uploads (event_id, group_id, filename, content, parsed, created_by) VALUES (?,?,?,?,?,?)')
       .run(ev.id, team.group_id, req.file.originalname, req.file.buffer, JSON.stringify(parsed), req.user.id);
-    res.json(previewResponse(ev, Number(info.lastInsertRowid), parsed, team.id, req.file.originalname));
+    res.json(previewResponse(team, Number(info.lastInsertRowid), parsed, req.file.originalname));
   });
 
-  // Re-validate an edited preview (company name changed, rows fixed) without saving.
-  r.post('/uploads/:id/validate', admin, (req, res) => {
+  // Re-validate an edited preview (rows fixed, team changed) without saving.
+  r.post('/uploads/:id/validate', uploader, (req, res) => {
     const ev = requireEvent(db);
-    const pending = db.prepare('SELECT * FROM pending_uploads WHERE id = ? AND event_id = ?').get(intParam(req.params.id), ev.id);
-    if (!pending) throw new HttpError(404, 'Preview expired. Upload the file again.');
+    const pending = ownPending(ev, req);
     const parsed = JSON.parse(pending.parsed);
-    const next = { ...parsed, company: cleanText(req.body?.company ?? parsed.company), rows: req.body?.rows ?? parsed.rows };
-    res.json(previewResponse(ev, pending.id, next, Number(req.body?.teamId) || parsed.teamId, pending.filename));
+    const team = teamForUser(db, ev.id, req.user, Number(req.body?.teamId) || parsed.teamId, { write: true });
+    res.json(previewResponse(team, pending.id, { ...parsed, rows: req.body?.rows ?? parsed.rows }, pending.filename));
   });
 
   // Step 2: confirm. Each flagged row must be fixed, accepted as is, or skipped.
-  r.post('/uploads/:id/confirm', admin, (req, res) => {
+  r.post('/uploads/:id/confirm', uploader, (req, res) => {
     const ev = requireEvent(db);
-    const id = intParam(req.params.id);
-    const pending = db.prepare('SELECT * FROM pending_uploads WHERE id = ? AND event_id = ?').get(id, ev.id);
-    if (!pending) throw new HttpError(404, 'Preview expired. Upload the file again.');
+    const pending = ownPending(ev, req);
     const parsed = JSON.parse(pending.parsed);
     const b = req.body || {};
-    const company = cleanText(b.company ?? parsed.company);
-    if (!company) throw new HttpError(400, 'Company name is required');
-    const team = activeTeam(ev, Number(b.teamId) || parsed.teamId);
+    const team = teamForUser(db, ev.id, req.user, Number(b.teamId) || parsed.teamId, { write: true });
     const inputRows = Array.isArray(b.rows) ? b.rows : parsed.rows.map((r) => ({ ...r, decision: 'import' }));
     const kept = inputRows.filter((r) => r.decision !== 'skip');
-    const own = uploadSubmission(db, ev.id, company);
-    const validated = validateRows(db, ev.id, { company, defaultTeamId: team.id, rows: kept, ownSubmissionId: own?.id ?? null });
+    const validated = validateRows(db, ev.id, { team, rows: kept });
     const unresolved = [];
     validated.forEach((row, i) => {
       const accepted = kept[i].decision === 'accept';
@@ -159,7 +152,7 @@ export function uploadRoutes(db) {
 
     const result = tx(db, () => {
       const out = commitImport(db, {
-        eventId: ev.id, defaultTeamId: team.id, company,
+        team,
         teamLead: cleanText(b.teamLead ?? parsed.teamLead),
         contactNumber: normalizePhone(b.contactNumber ?? parsed.contactNumber),
         rows: validated, dayIds: parsed.dayIds, filename: pending.filename, content: pending.content, userId: req.user.id,
@@ -169,25 +162,31 @@ export function uploadRoutes(db) {
       for (const c of Array.isArray(b.clears) ? b.clears.slice(0, 50) : []) {
         if (!CLEARABLE[c.column]) continue;
         audit(db, req.user.id, 'column.cleared', 'submission', out.submissionId,
-          { file: pending.filename, column: CLEARABLE[c.column], scope: cleanText(c.scope), cleared: Number(c.count) || 0 });
+          { file: pending.filename, team: team.name, column: CLEARABLE[c.column], scope: cleanText(c.scope), cleared: Number(c.count) || 0 });
       }
-      db.prepare('DELETE FROM pending_uploads WHERE id = ?').run(id);
+      db.prepare('DELETE FROM pending_uploads WHERE id = ?').run(pending.id);
       return out;
     });
     res.json(result);
   });
 
-  r.delete('/uploads/:id', admin, (req, res) => {
-    db.prepare('DELETE FROM pending_uploads WHERE id = ?').run(intParam(req.params.id));
+  r.delete('/uploads/:id', uploader, (req, res) => {
+    const ev = requireEvent(db);
+    const pending = ownPending(ev, req);
+    db.prepare('DELETE FROM pending_uploads WHERE id = ?').run(pending.id);
     res.json({ ok: true });
   });
 
-  // Blank template with this event's day columns, to send to companies.
-  r.get('/template', admin, async (_req, res) => {
+  // Blank template with this event's day columns. With ?teamId= the team's name is printed in the header.
+  r.get('/template', uploader, async (req, res) => {
     const ev = requireEvent(db);
-    const buf = await buildTemplate({ title: `${ev.name.toUpperCase()} ACCREDITATION`, days: getDays(db, ev.id).map((d) => d.date) });
+    const team = req.query.teamId ? teamForUser(db, ev.id, req.user, Number(req.query.teamId)) : null;
+    const buf = await buildTemplate({
+      title: `${ev.name.toUpperCase()} ACCREDITATION`, team: team?.name || '', days: getDays(db, ev.id).map((d) => d.date),
+    });
+    const fname = team ? `accreditation-template-${team.name.replace(/[^\w-]+/g, '-')}.xlsx` : 'accreditation-template.xlsx';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="accreditation-template.xlsx"');
+    res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
     res.end(buf);
   });
 
@@ -197,8 +196,9 @@ export function uploadRoutes(db) {
     const b = req.body || {};
     const name = cleanText(b.name);
     const team = activeTeam(ev, b.teamId);
-    const company = cleanText(b.company) || team.company;
+    const company = cleanText(b.company);
     const reason = cleanText(b.reason);
+    if (!company) throw new HttpError(400, 'Company is required');
     const shirt = team.shirt_required ? normalizeShirtSize(b.shirtSize) : '';
     if (!name || !reason) throw new HttpError(400, 'Name and reason are required');
     if (team.shirt_required && !shirt) throw new HttpError(400, `Shirt size must be one of ${SHIRT_SIZES.join(', ')}`);
@@ -206,7 +206,7 @@ export function uploadRoutes(db) {
     if (!zone) throw new HttpError(400, 'Pick an active zone');
     const id = tx(db, () => {
       const info = db.prepare(`INSERT INTO attendees (event_id, submission_id, group_id, team_id, company, name, name_key, position, job_description,
-          work_period, shirt_size, zone_id, walkup_reason, created_by, reviewed_at) VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          work_period, shirt_size, zone_id, walkup_reason, created_by, reviewed_at, source) VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?, 'form')`)
         .run(ev.id, team.group_id, team.id, company, name, nameKey(name), cleanText(b.position), cleanText(b.jobDescription),
           'Before & During Event', shirt, zone.id, reason, req.user.id, nowISO());
       const aid = Number(info.lastInsertRowid);
@@ -226,17 +226,20 @@ export function submissionRoutes(db) {
   // Review queue: submissions with progress counts.
   r.get('/submissions', reviewer, (_req, res) => {
     const ev = requireEvent(db);
-    const rows = db.prepare(`SELECT s.id, s.kind, s.company, t.name AS team_name, s.team_lead, s.contact_number, s.status, s.created_at, s.updated_at, s.published_at,
+    const rows = db.prepare(`SELECT s.id, s.company, t.name AS team_name, t.id AS team_id, s.team_lead, s.contact_number, s.status, s.created_at, s.updated_at, s.published_at,
         g.name AS group_name, g.id AS group_id,
         COUNT(a.id) AS total,
         COALESCE(SUM(CASE WHEN a.removed = 0 AND a.zone_id IS NOT NULL THEN 1 ELSE 0 END),0) AS zoned,
         COALESCE(SUM(CASE WHEN a.removed = 1 THEN 1 ELSE 0 END),0) AS removed,
         COALESCE(SUM(CASE WHEN a.removed = 0 AND a.zone_id IS NULL THEN 1 ELSE 0 END),0) AS pending,
-        COALESCE(SUM(CASE WHEN a.import_flag IS NOT NULL THEN 1 ELSE 0 END),0) AS flagged
+        COALESCE(SUM(CASE WHEN a.import_flag IS NOT NULL THEN 1 ELSE 0 END),0) AS flagged,
+        COUNT(DISTINCT a.company) AS companies,
+        (SELECT group_concat(COALESCE(NULLIF(u.name, ''), u.email), ', ') FROM user_teams ut JOIN users u ON u.id = ut.user_id
+           WHERE ut.team_id = s.team_id AND u.active = 1) AS team_leads
       FROM submissions s JOIN groups g ON g.id = s.group_id LEFT JOIN teams t ON t.id = s.team_id
       LEFT JOIN attendees a ON a.submission_id = s.id
-      WHERE s.event_id = ? GROUP BY s.id HAVING s.kind = 'upload' OR COUNT(a.id) > 0
-      ORDER BY pending = 0, s.status = 'published', s.company, s.kind`).all(ev.id);
+      WHERE s.event_id = ? GROUP BY s.id HAVING COUNT(a.id) > 0
+      ORDER BY pending = 0, s.status = 'published', team_name`).all(ev.id);
     res.json(rows);
   });
 
@@ -246,13 +249,14 @@ export function submissionRoutes(db) {
     const sub = db.prepare(`SELECT s.*, g.name AS group_name, t.name AS team_name FROM submissions s JOIN groups g ON g.id = s.group_id
       LEFT JOIN teams t ON t.id = s.team_id WHERE s.id = ? AND s.event_id = ?`).get(id, ev.id);
     if (!sub) throw new HttpError(404, 'Submission not found');
-    const attendees = db.prepare(`SELECT a.id, a.name, a.position, a.job_description, a.work_period, a.shirt_size, a.zone_id,
+    const attendees = db.prepare(`SELECT a.id, a.name, a.company, a.source, a.position, a.job_description, a.work_period, a.shirt_size, a.zone_id,
         a.removed, a.removed_at, a.import_flag, a.import_issues, a.name_key, a.team_id, a.review_note, a.review_note_at, t.name AS team, t.shirt_required,
         COALESCE(NULLIF(u.name, ''), u.email) AS added_by,
         (SELECT group_concat(COALESCE(ot.name, '—') || ' · ' || o.company, '|') FROM attendees o LEFT JOIN teams ot ON ot.id = o.team_id
-           WHERE o.event_id = a.event_id AND o.name_key = a.name_key
-           AND o.id != a.id AND o.removed = 0 AND (o.submission_id IS NULL OR o.submission_id != a.submission_id)) AS also_in,
-        (SELECT COUNT(*) FROM attendees d WHERE d.submission_id = a.submission_id AND d.name_key = a.name_key AND d.id != a.id) AS same_name
+           WHERE o.event_id = a.event_id AND o.name_key = a.name_key AND o.id != a.id AND o.removed = 0
+           AND (o.team_id IS NOT a.team_id OR lower(o.company) != lower(a.company))) AS also_in,
+        (SELECT COUNT(*) FROM attendees d WHERE d.team_id = a.team_id AND d.name_key = a.name_key AND lower(d.company) = lower(a.company)
+           AND d.id != a.id) AS same_name
       FROM attendees a LEFT JOIN teams t ON t.id = a.team_id LEFT JOIN users u ON u.id = a.created_by
       WHERE a.submission_id = ? ORDER BY a.id`).all(id);
     const avail = db.prepare(`SELECT av.attendee_id, av.day_id, av.available FROM availability av

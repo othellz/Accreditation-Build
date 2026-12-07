@@ -35,9 +35,12 @@ export default function MyEntries() {
       <div className="page-head">
         <div>
           <h1>My entries</h1>
-          <p className="muted">People you added to {event.teams.map((t) => t.name).join(', ') || 'your teams'}. You can edit or withdraw an entry until the Reviewer acts on it.</p>
+          <p className="muted">People you added or uploaded to {event.teams.map((t) => t.name).join(', ') || 'your teams'}. You can edit or withdraw an entry until the Reviewer acts on it.</p>
         </div>
-        <Link to="/add" className="btn btn-primary">+ Add person</Link>
+        <div className="row gap-sm wrap">
+          <Link to="/upload" className="btn">Upload file</Link>
+          <Link to="/add" className="btn btn-primary">+ Add person</Link>
+        </div>
       </div>
       <div className="tabs" role="tablist">
         {FILTERS.map(([k, label]) => (
@@ -56,8 +59,8 @@ export default function MyEntries() {
             return (
               <div key={`${e.kind}-${e.id}`} className="card entry-row">
                 <div className="grow">
-                  <div className="entry-name">{e.name} <Badge kind={kind}>{label}</Badge>{e.zone ? <span className="zone-pill">Z{e.zone}</span> : null}</div>
-                  <div className="muted small">{e.team}{e.position ? ` · ${e.position}` : ''} · updated {fmtDateTime(e.updatedAt)}</div>
+                  <div className="entry-name">{e.name} <Badge kind={kind}>{label}</Badge>{e.uploaded && <Badge>Uploaded</Badge>}{e.zone ? <span className="zone-pill">Z{e.zone}</span> : null}</div>
+                  <div className="muted small">{e.team}{e.company ? ` · ${e.company}` : ''}{e.position ? ` · ${e.position}` : ''} · updated {fmtDateTime(e.updatedAt)}</div>
                   {e.note && <div className="reviewer-note"><b>Reviewer note:</b> {e.note.text}</div>}
                 </div>
                 <div className="row gap-sm wrap">

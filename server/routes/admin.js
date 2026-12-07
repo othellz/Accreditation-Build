@@ -119,7 +119,7 @@ export function eventRoutes(db) {
     const zones = db.prepare('SELECT * FROM zones WHERE event_id = ? ORDER BY number').all(ev.id);
     // Team Leads only receive their assigned teams.
     const scope = teamScope(db, req.user);
-    const teams = db.prepare(`SELECT t.id, t.name, t.company, t.group_id, g.name AS group_name, t.shirt_required, t.archived
+    const teams = db.prepare(`SELECT t.id, t.name, t.group_id, g.name AS group_name, t.shirt_required, t.archived
       FROM teams t JOIN groups g ON g.id = t.group_id WHERE t.event_id = ? ORDER BY g.id, t.name`).all(ev.id)
       .filter((t) => !scope || scope.includes(t.id));
     res.json({ event: ev, days, groups, zones, teams, defaultDayId: defaultDay(days)?.id ?? null, today: todayISO() });

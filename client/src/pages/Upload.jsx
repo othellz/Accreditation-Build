@@ -8,11 +8,11 @@ import { fmtDate } from '../format.js';
 const SIZES = ['S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
 const PERIODS = ['Before Event Only', 'Before & During Event'];
 const STATUS_KIND = { new: 'info', changed: 'warn', unchanged: 'muted' };
-// Columns the Admin may clear in one action. Name and team are required and never offered.
+// Columns that can be cleared in one action. Name and company are required and never offered.
 const CLEARABLE = { shirt_size: ['T-shirt size', 'shirtSize', 'shirtCleared'], position: ['Position', 'position'], job_description: ['Job description', 'jobDescription'], work_period: ['Work period', 'workPeriod', 'workPeriodCleared'] };
 
 export default function Upload() {
-  const { event } = useSession();
+  const { event, user } = useSession();
   const toast = useToast();
   const [params] = useSearchParams();
   const teams = event.teams.filter((t) => !t.archived);
@@ -28,11 +28,12 @@ export default function Upload() {
   const [drag, setDrag] = useState(false);
   const [result, setResult] = useState(null);
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [fillCompany, setFillCompany] = useState('');
   const fileRef = useRef(null);
 
   const load = (p) => {
     setPreview(p);
-    setMeta({ company: p.company, teamLead: p.teamLead, contactNumber: p.contactNumber });
+    setMeta({ teamLead: p.teamLead, contactNumber: p.contactNumber });
     setRows(p.rows.map((r) => ({ ...r, decision: r.issues.length ? '' : 'import' })));
     setSelected(new Set());
     setUndo([]);
@@ -57,9 +58,9 @@ export default function Upload() {
     }
   };
 
-  const revalidate = async (nextRows = rows, nextMeta = meta) => {
+  const revalidate = async (nextRows = rows, nextTeam = teamId) => {
     try {
-      const p = await post(`/uploads/${preview.id}/validate`, { company: nextMeta.company, teamId, rows: nextRows });
+      const p = await post(`/uploads/${preview.id}/validate`, { teamId: nextTeam, rows: nextRows });
       const decisions = new Map(nextRows.map((r) => [r.rowNumber, r.decision]));
       setPreview(p);
       setRows(p.rows.map((r) => {
@@ -88,10 +89,10 @@ export default function Upload() {
     setError(null);
     try {
       const r = await post(`/uploads/${preview.id}/confirm`, { ...meta, teamId, rows, clears: undo.map((u) => u.clear) });
-      setResult({ ...r, company: meta.company });
+      setResult({ ...r, team: teams.find((t) => t.id === Number(teamId))?.name });
       setPreview(null);
       setRows([]);
-      toast('Submission saved');
+      toast('Upload saved and sent for review');
     } catch (e) {
       setError(e);
     } finally {
@@ -105,17 +106,17 @@ export default function Upload() {
     setRows([]);
   };
 
-  // Clear a column for the whole file, one team, or the selected rows. Undoable until confirmed.
+  // Clear a column for the whole file (the team) or the selected rows. Undoable until confirmed.
   const applyClear = ({ column, scope }) => {
     const [label, field, flag] = CLEARABLE[column];
-    const inScope = (r, i) => scope === 'file' || (scope === 'selected' ? selected.has(i) : r.teamId === Number(scope.slice(5)));
+    const inScope = (r, i) => scope === 'file' || selected.has(i);
     let count = 0;
     const next = rows.map((r, i) => {
       if (!inScope(r, i) || !r[field]) return r;
       count++;
       return { ...r, [field]: '', ...(flag ? { [flag]: true } : {}) };
     });
-    const scopeLabel = scope === 'file' ? `whole file ${preview.filename}` : scope === 'selected' ? `${selected.size} selected rows` : `team ${teams.find((t) => `team:${t.id}` === scope)?.name}`;
+    const scopeLabel = scope === 'file' ? `whole file ${preview.filename}` : `${selected.size} selected rows`;
     setUndo([...undo, { rows, clear: { column, scope: scopeLabel, count } }]);
     setRows(next);
     setClearing(null);
@@ -128,7 +129,23 @@ export default function Upload() {
     setRows(last.rows);
     revalidate(last.rows);
   };
-  const previewTeams = [...new Set(rows.map((r) => r.teamId).filter(Boolean))].map((id) => teams.find((t) => t.id === id)).filter(Boolean);
+  // Fill the Company cell of empty rows (or of the selected rows) in one go.
+  const applyFill = () => {
+    const value = fillCompany.trim();
+    if (!value) return;
+    let n = 0;
+    const next = rows.map((r, i) => {
+      if (selected.size ? !selected.has(i) : r.company) return r;
+      n++;
+      return { ...r, company: value };
+    });
+    setRows(next);
+    toast(`Company set on ${n} ${n === 1 ? 'row' : 'rows'}`);
+    revalidate(next);
+  };
+  const companies = [...new Set(rows.map((r) => r.company).filter(Boolean))];
+  const emptyCompany = rows.filter((r) => !r.company && r.decision !== 'skip').length;
+  const team = teams.find((t) => t.id === Number(teamId));
 
   const dayCols = event.days.filter((d) => preview?.dayIds?.includes(d.id));
   const shown = rows.map((r, i) => [r, i]).filter(([r]) => !onlyIssues || r.issues.length);
@@ -137,28 +154,28 @@ export default function Upload() {
     <div className="page page-wide">
       <div className="page-head">
         <div>
-          <h1>Upload submission</h1>
-          <p className="muted">One company's Excel file per upload, into a team. A TEAM column in the file overrides the team per row. Re-uploading a company updates its rows and keeps zones, shirts and attendance.</p>
+          <h1>Upload to a team</h1>
+          <p className="muted">One Excel file per upload, into one team. People in the file can come from different companies; put each person’s company in the COMPANY column. A later file adds to the team: people already in it (same name and company) are updated, everyone else is added. Everything goes to the Reviewer.</p>
         </div>
-        <button className="btn btn-ghost" onClick={() => download('/template')}>Download blank template</button>
+        <button className="btn btn-ghost" onClick={() => download(`/template${teamId ? `?teamId=${teamId}` : ''}`)}>Download blank template</button>
       </div>
 
       {result && (
         <div className="note note-ok">
-          <b>{result.company}</b> {result.isReupload ? 'updated' : 'uploaded'}: {result.new} new, {result.changed} changed, {result.unchanged} unchanged
-          {result.missing ? `, ${result.missing} flagged as missing from the new file` : ''}{result.skipped ? `, ${result.skipped} skipped` : ''}.
-          {' '}<Link to={`/review/${result.submissionId}`}>Open in review →</Link>
+          <b>{result.team}</b>: {result.new} added, {result.changed} updated, {result.unchanged} unchanged{result.skipped ? `, ${result.skipped} skipped` : ''}
+          {' '}from {result.companies} {result.companies === 1 ? 'company' : 'companies'}. They are now with the Reviewer.
+          {user.role === 'team_lead' ? <> <Link to="/entries">See My entries →</Link></> : <> <Link to={`/review/${result.submissionId}`}>Open in review →</Link></>}
         </div>
       )}
 
       {!preview && (
         <div className="card upload-card">
           {teams.length === 0 ? (
-            <div className="note note-warn">No teams yet. <Link to="/teams">Create a team</Link> before uploading.</div>
+            <div className="note note-warn">{user.role === 'admin' ? <>No teams yet. <Link to="/teams">Create a team</Link> before uploading.</> : 'You are not assigned to any active team. Ask an Admin.'}</div>
           ) : (
             <label>Team
               <select value={teamId} onChange={(e) => setTeamId(e.target.value)}>
-                {teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.company} ({t.group_name}){t.shirt_required ? '' : ' · No T-shirt'}</option>)}
+                {teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.group_name}{t.shirt_required ? '' : ' · No T-shirt'}</option>)}
               </select>
             </label>
           )}
@@ -174,7 +191,7 @@ export default function Upload() {
           >
             <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={(e) => onFile(e.target.files[0])} />
             <div className="dropzone-icon" aria-hidden>⇪</div>
-            <div><b>{busy ? 'Reading file…' : 'Drop the company Excel file here'}</b></div>
+            <div><b>{busy ? 'Reading file…' : `Drop the Excel file for ${team?.name || 'the team'} here`}</b></div>
             <div className="muted small">or click to choose · .xlsx in the Flytime template</div>
           </div>
           {event.days.length === 0 && <div className="note note-warn">No event days configured — availability columns will be ignored. <Link to="/settings">Set event days</Link>.</div>}
@@ -186,24 +203,24 @@ export default function Upload() {
         <>
           <div className="card preview-head">
             <div className="grid-3">
-              <label>Company name
-                <input value={meta.company} onChange={(e) => setMeta({ ...meta, company: e.target.value })} onBlur={() => revalidate()} required />
-                {!meta.company && <span className="hint text-danger">Required</span>}
+              <label>Team
+                <select value={teamId} onChange={(e) => { setTeamId(e.target.value); revalidate(rows, e.target.value); }}>
+                  {teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.group_name}{t.shirt_required ? '' : ' · No T-shirt'}</option>)}
+                </select>
               </label>
               <label>Team lead<input value={meta.teamLead} onChange={(e) => setMeta({ ...meta, teamLead: e.target.value })} /></label>
               <label>Contact number<input value={meta.contactNumber} onChange={(e) => setMeta({ ...meta, contactNumber: e.target.value })} /></label>
             </div>
             <div className="row gap wrap small">
               <span>File: <b>{preview.filename}</b></span>
-              <span>Team: <b>{teams.find((t) => t.id === Number(teamId))?.name}</b></span>
-              <span>{rows.length} rows · {counts.issues} with issues</span>
+              <span>{rows.length} rows · {companies.length} {companies.length === 1 ? 'company' : 'companies'} · {counts.issues} with issues</span>
               {dayCols.length > 0 && <span>Days: {dayCols.map((d) => fmtDate(d.date)).join(', ')}</span>}
             </div>
-            {preview.existingSubmission && (
+            {preview.existingTeam && (
               <div className="note note-info">
-                <b>Re-upload:</b> this updates the existing submission ({preview.existingSubmission.people} people, {preview.existingSubmission.status.replace('_', ' ')}).
-                Zones, shirts and attendance are kept. {rows.filter((r) => r.status === 'new').length} new, {rows.filter((r) => r.status === 'changed').length} changed.
-                {preview.missing.length > 0 && <> {preview.missing.length} not in this file will be flagged (not deleted): {preview.missing.slice(0, 8).map((m) => m.name).join(', ')}{preview.missing.length > 8 ? '…' : ''}.</>}
+                <b>Adds to {preview.team.name}</b>, which already has {preview.existingTeam.people} people.
+                {' '}{rows.filter((r) => r.status === 'new').length} new, {rows.filter((r) => r.status === 'changed').length} updated (same name and company; zones, shirts and check-ins are kept).
+                {' '}Nobody already in the team is removed.
               </div>
             )}
             {preview.warnings.map((w) => <div className="note note-warn small" key={w}>{w}</div>)}
@@ -221,6 +238,14 @@ export default function Upload() {
             {undo.length > 0 && <button className="btn btn-sm" onClick={undoClear}>Undo clear ({undo[undo.length - 1].clear.count})</button>}
             {selected.size > 0 && <span className="small muted">{selected.size} rows selected <button className="btn-link" onClick={() => setSelected(new Set())}>clear</button></span>}
           </div>
+          {(emptyCompany > 0 || selected.size > 0) && (
+            <form className="filters fill-company" onSubmit={(e) => { e.preventDefault(); applyFill(); }}>
+              <span className="small">{selected.size ? `Set the company on ${selected.size} selected rows:` : `${emptyCompany} ${emptyCompany === 1 ? 'row has' : 'rows have'} no company. Fill them with:`}</span>
+              <input value={fillCompany} onChange={(e) => setFillCompany(e.target.value)} list="file-companies" placeholder="Company name" aria-label="Company to fill" />
+              <datalist id="file-companies">{companies.map((c) => <option key={c} value={c} />)}</datalist>
+              <button className="btn btn-sm" disabled={!fillCompany.trim()}>Apply</button>
+            </form>
+          )}
 
           <div className="table-wrap">
             <table className="table preview-table">
@@ -228,7 +253,7 @@ export default function Upload() {
                 <tr>
                   <th><input type="checkbox" aria-label="Select all rows" checked={shown.length > 0 && shown.every(([, i]) => selected.has(i))}
                     onChange={(e) => setSelected(e.target.checked ? new Set(shown.map(([, i]) => i)) : new Set())} /></th>
-                  <th>Row</th><th>Name</th><th>Issues</th><th>Decision</th><th>Team</th><th>Position</th><th className="col-job">Job description</th><th>Work period</th><th>Shirt</th>
+                  <th>Row</th><th>Name</th><th>Company</th><th>Issues</th><th>Decision</th><th>Position</th><th className="col-job">Job description</th><th>Work period</th><th>Shirt</th>
                   {dayCols.map((d) => <th key={d.id} className="day-col">{fmtDate(d.date).split(' ').slice(1).join(' ')}</th>)}
                 </tr>
               </thead>
@@ -240,9 +265,9 @@ export default function Upload() {
                       <td><input type="checkbox" checked={selected.has(i)} onChange={() => { const n = new Set(selected); n.has(i) ? n.delete(i) : n.add(i); setSelected(n); }} aria-label={`Select row ${r.rowNumber}`} /></td>
                       <td className="muted">{r.rowNumber}</td>
                       <td><input className={codes.has('missing_name') ? 'invalid' : ''} value={r.name} onChange={(e) => edit(i, { name: e.target.value })} onBlur={() => revalidate()} />
-                        {r.status && r.status !== 'new' && preview.existingSubmission && <Badge kind={STATUS_KIND[r.status]}>{r.status}</Badge>}
-                        {r.status === 'new' && preview.existingSubmission && <Badge kind="info">new</Badge>}
+                        {preview.existingTeam && <Badge kind={STATUS_KIND[r.status]}>{r.status === 'changed' ? 'update' : r.status}</Badge>}
                       </td>
+                      <td><input className={codes.has('missing_company') ? 'invalid' : ''} value={r.company} onChange={(e) => edit(i, { company: e.target.value })} onBlur={() => revalidate()} list="file-companies" aria-label={`Company for row ${r.rowNumber}`} /></td>
                       <td className="issues">{r.issues.map((x) => <div key={x.code} className={x.blocking ? 'text-danger' : 'text-warn'}>{x.message}</div>)}</td>
                       <td>
                         {r.issues.length === 0 ? (
@@ -256,12 +281,6 @@ export default function Upload() {
                             <option value="skip">Skip row</option>
                           </select>
                         )}
-                      </td>
-                      <td>
-                        <select className={codes.has('team') ? 'invalid' : ''} value={r.teamId || ''} onChange={(e) => { const next = rows.map((x, j) => (j === i ? { ...x, teamId: Number(e.target.value) || null } : x)); setRows(next); revalidate(next); }} aria-label="Team">
-                          <option value="">{r.teamName && !r.teamId ? `“${r.teamName}”?` : 'Choose…'}</option>
-                          {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                        </select>
                       </td>
                       <td><input value={r.position} onChange={(e) => edit(i, { position: e.target.value })} /></td>
                       <td className="col-job"><input value={r.jobDescription} onChange={(e) => edit(i, { jobDescription: e.target.value })} /></td>
@@ -296,23 +315,23 @@ export default function Upload() {
             <span>{counts.import} to import · {counts.skip} skipped{unresolved ? <span className="text-warn"> · {unresolved} need a decision</span> : ''}</span>
             <div className="row gap-sm">
               <button className="btn btn-ghost" onClick={cancel}>Cancel</button>
-              <button className="btn btn-primary" disabled={busy || unresolved > 0 || !meta.company} onClick={confirm}>{busy ? 'Saving…' : 'Confirm and save'}</button>
+              <button className="btn btn-primary" disabled={busy || unresolved > 0} onClick={confirm}>{busy ? 'Saving…' : 'Confirm and send for review'}</button>
             </div>
           </div>
         </>
       )}
       {clearing && (
-        <ClearModal column={clearing} rows={rows} selected={selected} teams={previewTeams} filename={preview?.filename}
+        <ClearModal column={clearing} rows={rows} selected={selected} filename={preview?.filename}
           onClose={() => setClearing(null)} onConfirm={applyClear} />
       )}
     </div>
   );
 }
 
-function ClearModal({ column, rows, selected, teams, filename, onClose, onConfirm }) {
+function ClearModal({ column, rows, selected, filename, onClose, onConfirm }) {
   const [label, field] = CLEARABLE[column];
   const [scope, setScope] = useState(selected.size ? 'selected' : 'file');
-  const inScope = (r, i) => scope === 'file' || (scope === 'selected' ? selected.has(i) : r.teamId === Number(scope.slice(5)));
+  const inScope = (r, i) => scope === 'file' || selected.has(i);
   const count = rows.filter((r, i) => inScope(r, i) && r[field]).length;
   return (
     <Modal title={`Clear ${label}`} onClose={onClose}>
@@ -320,7 +339,6 @@ function ClearModal({ column, rows, selected, teams, filename, onClose, onConfir
         <label>Which rows?
           <select value={scope} onChange={(e) => setScope(e.target.value)}>
             <option value="file">Whole file ({filename})</option>
-            {teams.map((t) => <option key={t.id} value={`team:${t.id}`}>Team {t.name} only</option>)}
             {selected.size > 0 && <option value="selected">{selected.size} selected rows</option>}
           </select>
         </label>

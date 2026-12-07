@@ -53,7 +53,7 @@ Every permission is checked on the server. Accreditors never receive removed, un
 | Capability | Team Lead | Accreditor | Reviewer | Admin |
 |---|---|---|---|---|
 | Configure event, days, groups, teams | – | – | – | ✓ |
-| Upload company submission | – | – | – | ✓ |
+| Upload a team file (preview, fix, confirm) | own teams | – | – | any team |
 | Add a person (draft or submit), edit/withdraw until reviewed | own teams | – | – | any team |
 | See approved people and daily status | own teams | – | – | ✓ |
 | Create and define zones | – | – | ✓ | ✓ |
@@ -68,8 +68,8 @@ the Team Lead on **My entries** (with **Add person**, **Approved** and **Daily s
 
 ## How it works
 
-**Teams.** Each person belongs to one team, for example Production or Security. A team sits inside an accreditation group, works for one company,
-and has a **T-shirt required** switch. Turning it off clears the team's shirt sizes, hides the size field, shows **No T-shirt** on the gate card,
+**Teams.** Each person belongs to one team, for example Production or Security. A team sits inside an accreditation group, can mix people
+from several companies (each person carries their own company), is usually run by a Team Lead, and has a **T-shirt required** switch. Turning it off clears the team's shirt sizes, hides the size field, shows **No T-shirt** on the gate card,
 and leaves the team out of shirt counts. A team with people can be archived but not deleted.
 
 **Team Leads.** When the Admin adds a Team Lead, they pick at least one team for that person to oversee. Each request the Team Lead makes is
@@ -82,8 +82,8 @@ submission in the review queue as Pending, labelled with who added them. The aut
 or removes the person. An Admin can also assign a zone on the form, which is logged as an override.
 
 1. **Set up** (Admin): event name, days and their dates, and accreditation groups. *Staff* and *Partners & Sponsors* exist from the start. Invite users by email and role; the app gives you a one-time invite link to send them, because v1 has no mail server.
-2. **Upload** (Admin): pick the team and drop in a company's `.xlsx`. The preview lists every row with its issues: missing name, unknown shirt size or work period, a name repeated in the file, or a name also submitted by another company. Fix the row in place, accept it as is, or skip it. Nothing is saved until you confirm. The original file is kept with the submission.
-   *Re-upload* the same company to update it. Rows are matched by name (then position). Zones, shirts and attendance are never touched, and anyone missing from the new file is flagged, not deleted.
+2. **Upload** (Admin or Team Lead): pick the team and drop in a company's `.xlsx`. The preview lists every row with its issues: missing name, unknown shirt size or work period, a name repeated in the file, or a name also submitted by another company. Fix the row in place, accept it as is, or skip it. Nothing is saved until you confirm. The original file is kept with the submission.
+   A later file for the same team *adds to it*: people already in the team (same name and company) are updated and keep their zones, shirts and check-ins; everyone else is added as Pending. Nobody is removed or flagged for being left out of a later file. Team Leads can upload only to their own teams, and every upload goes to the Reviewer.
 3. **Zones** (Reviewer): up to 10 by default (a setting). Each zone has a name, code, access definition and wristband. A zone that is in use can be retired but not deleted.
 4. **Review** (Reviewer): the queue shows progress for each company. In the table you can filter by position, work period or status, assign zones inline or in bulk, and remove or restore people. Click a person's work period or days to change them. The **Note** button at the end of each row leaves a note for the Team Lead, who sees it in My entries once the person is approved or removed. Each of these edits is logged. **Publish** turns on only when nobody is Pending. Changes after publishing reach Accreditors immediately and are logged.
 5. **Accredit** (Accreditor): built for one-handed phone use. Search shows results as you type. The card shows the zone and shirt size large, plus the access definition. *Shirt collected* can happen once per person. *Mark attended* can happen once per person per day; if two gates tap at the same moment, the second one sees who did it and when. A notice appears when someone arrives on a day they did not mark as available, and when their zone changed after a wristband was issued. Accreditors can undo their own action on the same day; after that, only an Admin can reverse it, with a reason. Admins can also add **walk-ups** with a reason and a zone.
@@ -95,10 +95,11 @@ Every upload, zone change, removal, restore, check-in, undo and reversal goes in
 
 The importer reads the *FLYTIME ACCREDITATION – 2026* layout and tolerates small variations:
 
-- A header block above the table with `COMPANY NAME`, `TEAM LEAD` and `CONTACT NUMBER`. The value can sit in a cell to the right or after a colon.
-- An optional `TEAM` column. When it is filled, it overrides the team picked at upload for that row. Sizes for No T-shirt teams are cleared at import.
+- A header block above the table with `TEAM` (for reference), `TEAM LEAD` and `CONTACT NUMBER`. The value can sit in a cell to the right or after a colon.
+- A `COMPANY` column: every row names that person's company, and one file can hold several companies. A row without a company must be fixed or skipped; in the preview, **Fill them with** sets the company on all empty (or selected) rows at once.
+- Everyone in a file goes into the team picked at upload. Sizes for No T-shirt teams are cleared at import.
 - In the preview, **Clear a column** empties T-shirt size (or position, job description or work period) for the whole file, one team, or the selected rows. You can undo it until you confirm the upload, and it is logged once you do.
-- A table header row with `NAME`, `POSITION`, `EVENT JOB DESCRIPTION`, `WORK PERIOD`, `T-SHIRT SIZE`, then one Yes/No column per event day (`20 Dec`, `20-Dec`, real dates, `Day 1`…). Day headers can also sit on the row under a merged `AVAILABILITY` heading.
+- A table header row with `NAME`, `COMPANY`, `POSITION`, `EVENT JOB DESCRIPTION`, `WORK PERIOD`, `T-SHIRT SIZE`, then one Yes/No column per event day (`20 Dec`, `20-Dec`, real dates, `Day 1`…). Day headers can also sit on the row under a merged `AVAILABILITY` heading.
 - Shirt sizes are normalised to S, M, L, XL, XXL, XXXL (`2XL` becomes XXL). Work periods are normalised to *Before Event Only* or *Before & During Event*. Nigerian phone numbers are normalised to `+234…`.
 
 **Upload → Download blank template** produces a template whose day columns match the configured event days.
@@ -108,7 +109,7 @@ The importer reads the *FLYTIME ACCREDITATION – 2026* layout and tolerates sma
 - **Accreditor scope:** Accreditors see all groups.
 - **Shirt size handed out:** recorded on the shirt flag. It defaults to the submitted size, and the Accreditor can change it before tapping.
 - **Walk-ups:** only Admins can add them, with a team, a reason and a zone (F22).
-- **Teams and companies:** each team works for one company. If an uploaded file's company differs from the team's company, the preview flags it.
+- **Teams and companies:** a team can hold people from several companies; the company is recorded on each person. Reconciliation counts per company use each person's own company.
 - **New people in a published submission** show as Pending and become visible to Accreditors as soon as they are zoned. Nobody needs to publish again.
 - **Duplicate check for Team Leads:** a match outside their teams shows only the name, team and company.
 - **Offline:** the app needs a connection. A weak-connection banner appears, and *Mark attended* retries once safely, so a retry never double-counts.

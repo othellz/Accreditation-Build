@@ -12,7 +12,7 @@ export default function Approved() {
   const { data, error } = useLoad(() => get(`/tl/approved${teamId ? `?teamId=${teamId}` : ''}`), [teamId]);
   const people = useMemo(() => {
     const term = q.trim().toLowerCase();
-    return (data?.people || []).filter((p) => !term || `${p.name} ${p.position}`.toLowerCase().includes(term));
+    return (data?.people || []).filter((p) => !term || `${p.name} ${p.company} ${p.position}`.toLowerCase().includes(term));
   }, [data, q]);
   return (
     <div className="page">
@@ -23,7 +23,7 @@ export default function Approved() {
         </div>
       </div>
       <div className="filters">
-        <input type="search" placeholder="Search name or position" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input type="search" placeholder="Search name, company or position" value={q} onChange={(e) => setQ(e.target.value)} />
         {event.teams.length > 1 && (
           <select value={teamId} onChange={(e) => setTeamId(e.target.value)} aria-label="Team">
             <option value="">All my teams</option>
@@ -37,11 +37,12 @@ export default function Approved() {
       {people.length > 0 && (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>Name</th><th>Team</th><th>Position</th><th>Work period</th><th>Zone</th><th>Available</th></tr></thead>
+            <thead><tr><th>Name</th><th>Company</th><th>Team</th><th>Position</th><th>Work period</th><th>Zone</th><th>Available</th></tr></thead>
             <tbody>
               {people.map((p) => (
                 <tr key={p.id}>
                   <td className="cell-name">{p.name}</td>
+                  <td>{p.company}</td>
                   <td>{p.team}</td>
                   <td>{p.position}</td>
                   <td className="nowrap">{p.work_period}</td>

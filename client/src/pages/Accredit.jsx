@@ -272,10 +272,10 @@ function WalkupModal({ onClose, onDone }) {
       <form className="form" onSubmit={submit}>
         <p className="muted small">For someone not on any submission. They are zoned now and visible to Accreditors at once.</p>
         <label>Name<input value={f.name} onChange={set('name')} required /></label>
-        <label>Company<input value={f.company} onChange={set('company')} placeholder={teams.find((t) => t.id === Number(f.teamId))?.company} /><span className="hint">Leave empty to use the team's company</span></label>
+        <label>Company<input value={f.company} onChange={set('company')} required /></label>
         <label>Position<input value={f.position} onChange={set('position')} /></label>
         <div className="row gap">
-          <label className="grow">Team<select value={f.teamId} onChange={set('teamId')}>{teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.company}</option>)}</select></label>
+          <label className="grow">Team<select value={f.teamId} onChange={set('teamId')}>{teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.group_name}</option>)}</select></label>
           {teams.find((t) => t.id === Number(f.teamId))?.shirt_required !== 0 && (
             <label>Shirt<select value={f.shirtSize} onChange={set('shirtSize')}>{SIZES.map((s) => <option key={s}>{s}</option>)}</select></label>
           )}

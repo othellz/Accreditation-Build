@@ -18,7 +18,8 @@ function describe(row) {
   if (d.day) extra.push(d.day);
   if (d.size) extra.push(`size ${d.size}`);
   if (d.reason) extra.push(`reason: ${d.reason}`);
-  if (d.new !== undefined) extra.push(`${d.new} new, ${d.changed} changed, ${d.missing} missing`);
+  if (d.new !== undefined) extra.push(`${d.new} new, ${d.changed} changed${d.missing ? `, ${d.missing} missing` : ''}${d.companies ? `, ${d.companies} companies` : ''}`);
+  if (d.filename) extra.push(d.filename);
   if (d.role) extra.push(d.role);
   if (d.team && !who.includes(d.team)) extra.push(`team ${d.team}`);
   if (d.column) extra.push(`${d.column}: ${d.cleared} cleared (${d.scope || d.file})`);

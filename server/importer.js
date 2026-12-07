@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { teamSubmission } from './model.js';
 import {
   cleanText, nameKey, companyKey, normalizePhone, normalizeShirtSize, normalizeWorkPeriod,
   parseYesNo, HttpError, audit, nowISO, SHIRT_SIZES, WORK_PERIODS,
@@ -59,9 +60,10 @@ function headerField(text) {
 }
 
 /**
- * Parse a company workbook in the Flytime template.
- * Header block (company, team lead, contact) sits above a table with one row per person
- * and one Yes/No column per event day.
+ * Parse a team workbook in the Flytime template.
+ * Header block (team lead, contact) sits above a table with one row per person: name, company,
+ * position, job, work period, T-shirt size, then one Yes/No column per event day.
+ * A file can hold people from several companies; each row carries its own company.
  */
 export async function parseWorkbook(buffer, days) {
   const wb = new ExcelJS.Workbook();
@@ -90,9 +92,8 @@ export async function parseWorkbook(buffer, days) {
   if (!headerRow) throw new HttpError(400, 'Could not find the table header (a row with NAME and POSITION columns).');
 
   // Header block above the table.
-  const meta = { company: '', teamLead: '', contactNumber: '' };
+  const meta = { teamLead: '', contactNumber: '' };
   const labelPatterns = [
-    ['company', /company/],
     ['teamLead', /team\s*lead|lead\b|contact\s*person/],
     ['contactNumber', /contact|phone|tel|number|mobile/],
   ];
@@ -166,20 +167,21 @@ export async function parseWorkbook(buffer, days) {
       jobDescription: get('jobDescription'),
       workPeriod: get('workPeriod'),
       shirtSize: get('shirtSize'),
-      teamName: get('team'),
+      company: get('company'),
       availability: {},
     };
     for (const m of dayMap) {
       const v = cellValue(row.getCell(m.col));
       rec.availability[m.dayId] = parseYesNo(v);
     }
-    const hasContent = rec.name || rec.position || rec.jobDescription || rec.workPeriod || rec.shirtSize;
+    const hasContent = rec.name || rec.company || rec.position || rec.jobDescription || rec.workPeriod || rec.shirtSize;
     if (!hasContent) continue;
     rows.push(rec);
   }
 
+  if (!cols.company) warnings.unshift('This file has no COMPANY column. Add each person\u2019s company in the preview, or use the latest template.');
+  if (cols.team) warnings.push('The TEAM column is ignored: everyone in this file goes into the team you picked.');
   return {
-    company: cleanText(meta.company),
     teamLead: cleanText(meta.teamLead),
     contactNumber: normalizePhone(meta.contactNumber),
     dayIds: dayMap.map((m) => m.dayId),
@@ -188,50 +190,40 @@ export async function parseWorkbook(buffer, days) {
   };
 }
 
-export function eventTeams(db, eventId) {
-  const teams = db.prepare('SELECT * FROM teams WHERE event_id = ?').all(eventId);
-  return { byId: new Map(teams.map((t) => [t.id, t])), byKey: new Map(teams.map((t) => [t.name_key, t])) };
-}
+/** Key that identifies a person within a team: name + company (case, spacing and punctuation ignored). */
+export const personKey = (name, company) => `${nameKey(name)}|${companyKey(company)}`;
 
-/** Existing people with the same name outside `excludeSubmissionId`, labelled "Team · Company". */
-export function duplicatesOf(db, eventId, key, { excludeSubmissionId = null, excludeAttendeeId = null } = {}) {
+/** Existing people with the same name elsewhere in the event, labelled "Team · Company". */
+export function duplicatesOf(db, eventId, key, { excludeAttendeeId = null, excludeTeamCompany = null } = {}) {
   if (!key) return [];
-  return db.prepare(`SELECT a.id, a.name, a.position, a.company, t.name AS team, a.zone_id, a.removed
+  return db.prepare(`SELECT a.id, a.name, a.position, a.company, t.name AS team, a.team_id, a.zone_id, a.removed
       FROM attendees a LEFT JOIN teams t ON t.id = a.team_id
-      WHERE a.event_id = ? AND a.name_key = ? AND a.removed = 0
-        AND (? IS NULL OR a.submission_id IS NULL OR a.submission_id != ?) AND (? IS NULL OR a.id != ?)
-      LIMIT 5`).all(eventId, key, excludeSubmissionId, excludeSubmissionId, excludeAttendeeId, excludeAttendeeId);
+      WHERE a.event_id = ? AND a.name_key = ? AND a.removed = 0 AND (? IS NULL OR a.id != ?)
+      LIMIT 6`).all(eventId, key, excludeAttendeeId, excludeAttendeeId)
+    // The same person already in this team (same company) is an update, not a duplicate.
+    .filter((o) => !excludeTeamCompany || !(o.team_id === excludeTeamCompany.teamId && companyKey(o.company) === excludeTeamCompany.companyKey))
+    .slice(0, 5);
 }
 
 /**
- * Normalise and validate rows. Issues must be fixed, accepted or skipped before import.
- * Each row resolves to a team: the row's own choice, else the file's Team column, else the default team.
+ * Normalise and validate rows for one team. Issues must be fixed, accepted or skipped before import.
  * Teams that do not receive T-shirts have their sizes cleared here (the team setting always wins).
  */
-export function validateRows(db, eventId, { company, defaultTeamId, rows, ownSubmissionId = null }) {
-  const teams = eventTeams(db, eventId);
-  const ck = companyKey(company);
+export function validateRows(db, eventId, { team, rows }) {
   const seen = new Map();
   for (const r of rows) {
-    const k = nameKey(r.name);
-    if (k) seen.set(k, (seen.get(k) || 0) + 1);
+    const k = personKey(r.name, r.company);
+    if (nameKey(r.name)) seen.set(k, (seen.get(k) || 0) + 1);
   }
-
+  const noShirt = !team.shirt_required;
   return rows.map((r) => {
     const issues = [];
     const name = cleanText(r.name);
-    let team = null;
-    if (r.teamId) team = teams.byId.get(Number(r.teamId)) || null;
-    else if (cleanText(r.teamName)) team = teams.byKey.get(nameKey(r.teamName)) || null;
-    else team = teams.byId.get(Number(defaultTeamId)) || null;
-    if (!team) issues.push({ code: 'team', message: r.teamName ? `Unknown team "${r.teamName}"` : 'Pick a team', blocking: true });
-    else if (team.archived) issues.push({ code: 'team', message: `Team ${team.name} is archived`, blocking: true });
-    else if (companyKey(team.company) !== ck) issues.push({ code: 'team_company', message: `Team ${team.name} belongs to ${team.company}` });
-
-    const noShirt = team && !team.shirt_required;
+    const company = cleanText(r.company);
     const shirt = noShirt ? '' : normalizeShirtSize(r.shirtSize);
     const period = normalizeWorkPeriod(r.workPeriod);
     if (!name) issues.push({ code: 'missing_name', message: 'Missing name', blocking: true });
+    if (!company) issues.push({ code: 'missing_company', message: 'Missing company', blocking: true });
     if (!noShirt && !shirt && !(r.shirtCleared && !cleanText(r.shirtSize))) {
       issues.push({ code: 'shirt_size', message: r.shirtSize ? `Unknown shirt size "${r.shirtSize}"` : 'Missing shirt size' });
     }
@@ -239,8 +231,8 @@ export function validateRows(db, eventId, { company, defaultTeamId, rows, ownSub
       issues.push({ code: 'work_period', message: r.workPeriod ? `Unknown work period "${r.workPeriod}"` : 'Missing work period' });
     }
     const k = nameKey(name);
-    if (k && seen.get(k) > 1) issues.push({ code: 'duplicate', message: 'Same name appears more than once in this file' });
-    const others = duplicatesOf(db, eventId, k, { excludeSubmissionId: ownSubmissionId ?? -1 });
+    if (k && seen.get(personKey(name, company)) > 1) issues.push({ code: 'duplicate', message: 'Same name and company appear more than once in this file' });
+    const others = duplicatesOf(db, eventId, k, { excludeTeamCompany: { teamId: team.id, companyKey: companyKey(company) } });
     if (others.length) {
       issues.push({ code: 'duplicate_other', message: `Also listed in ${[...new Set(others.map((o) => `${o.team || '—'} · ${o.company}`))].join(', ')}` });
     }
@@ -249,9 +241,8 @@ export function validateRows(db, eventId, { company, defaultTeamId, rows, ownSub
     return {
       ...r,
       name,
-      teamId: team?.id ?? null,
-      teamName: team?.name ?? cleanText(r.teamName),
-      noShirt: !!noShirt,
+      company,
+      noShirt,
       position: cleanText(r.position),
       jobDescription: cleanText(r.jobDescription),
       shirtSize: noShirt ? '' : shirt || cleanText(r.shirtSize),
@@ -261,44 +252,40 @@ export function validateRows(db, eventId, { company, defaultTeamId, rows, ownSub
   });
 }
 
-/** Pair incoming rows with existing attendees of the same company by name (then position). */
+/** Pair incoming rows with people already in the team by name + company (then position for namesakes). */
 export function matchExisting(existing, rows) {
   const byKey = new Map();
   for (const e of existing) {
-    if (!byKey.has(e.name_key)) byKey.set(e.name_key, []);
-    byKey.get(e.name_key).push(e);
+    const k = personKey(e.name, e.company);
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(e);
   }
   const used = new Set();
-  const matches = rows.map((r) => {
-    const candidates = (byKey.get(nameKey(r.name)) || []).filter((e) => !used.has(e.id));
+  return rows.map((r) => {
+    const candidates = (byKey.get(personKey(r.name, r.company)) || []).filter((e) => !used.has(e.id));
     if (!candidates.length) return null;
     const pk = nameKey(r.position);
     const pick = candidates.find((e) => nameKey(e.position) === pk) || candidates[0];
     used.add(pick.id);
     return pick;
   });
-  const missing = existing.filter((e) => !used.has(e.id) && !e.walkup_reason);
-  return { matches, missing };
 }
 
 function rowDiffers(existing, row, availability) {
-  if (existing.name !== row.name || existing.position !== row.position || existing.team_id !== row.teamId ||
+  if (existing.name !== row.name || existing.company !== row.company || existing.position !== row.position ||
       existing.job_description !== row.jobDescription || existing.work_period !== row.workPeriod ||
       existing.shirt_size !== row.shirtSize) return true;
   return Object.entries(row.availability || {}).some(([dayId, v]) => (availability.get(Number(dayId)) ?? null) !== (v ? 1 : 0));
 }
 
-export function uploadSubmission(db, eventId, company) {
-  return db.prepare(`SELECT * FROM submissions WHERE event_id = ? AND kind = 'upload' AND company_key = ?`).get(eventId, companyKey(company));
-}
+const teamPeople = (db, teamId) => db.prepare('SELECT * FROM attendees WHERE team_id = ? AND walkup_reason IS NULL').all(teamId);
 
-/** Summarise what confirming would change, for the preview. */
-export function previewChanges(db, eventId, company, rows) {
-  const sub = uploadSubmission(db, eventId, company);
-  if (!sub) return { existingSubmission: null, statuses: rows.map(() => 'new'), missing: [] };
-  const existing = db.prepare('SELECT * FROM attendees WHERE submission_id = ?').all(sub.id);
+/** Summarise what confirming would change, for the preview. Uploads add to the team; nobody is removed. */
+export function previewChanges(db, team, rows) {
+  const existing = teamPeople(db, team.id);
+  const sub = db.prepare('SELECT * FROM submissions WHERE team_id = ? ORDER BY id LIMIT 1').get(team.id);
   const availStmt = db.prepare('SELECT day_id, available FROM availability WHERE attendee_id = ?');
-  const { matches, missing } = matchExisting(existing, rows);
+  const matches = matchExisting(existing, rows);
   const statuses = rows.map((r, i) => {
     const m = matches[i];
     if (!m) return 'new';
@@ -306,75 +293,64 @@ export function previewChanges(db, eventId, company, rows) {
     return rowDiffers(m, r, av) ? 'changed' : 'unchanged';
   });
   return {
-    existingSubmission: { id: sub.id, status: sub.status, people: existing.length },
+    existingTeam: existing.length ? { people: existing.length, status: sub?.status ?? 'uploaded' } : null,
     statuses,
-    missing: missing.map((m) => ({ id: m.id, name: m.name, position: m.position })),
   };
 }
 
 /**
- * Save confirmed rows. A re-upload for the same company updates matching people and never
- * touches zones, shirt or attendance; people dropped from the file are flagged "missing".
+ * Save confirmed rows into a team. People already in the team (same name and company) are updated and
+ * keep their zone, shirt and attendance; everyone else is added as Pending for the Reviewer.
  */
-export function commitImport(db, { eventId, defaultTeamId, company, teamLead, contactNumber, rows, dayIds, filename, content, userId }) {
-  const { byId: teams } = eventTeams(db, eventId);
-  const defaultTeam = teams.get(Number(defaultTeamId));
-  if (!defaultTeam) throw new HttpError(400, 'Pick a team');
-  const ck = companyKey(company);
+export function commitImport(db, { team, teamLead, contactNumber, rows, dayIds, filename, content, userId }) {
   const now = nowISO();
-  let sub = uploadSubmission(db, eventId, company);
-  const isReupload = !!sub;
-  if (sub) {
-    db.prepare(`UPDATE submissions SET company = ?, group_id = ?, team_lead = ?, contact_number = ?, updated_at = ? WHERE id = ?`)
-      .run(company, defaultTeam.group_id, teamLead, contactNumber, now, sub.id);
-  } else {
-    const info = db.prepare(`INSERT INTO submissions (event_id, group_id, kind, company, company_key, team_lead, contact_number) VALUES (?,?, 'upload', ?,?,?,?)`)
-      .run(eventId, defaultTeam.group_id, company, ck, teamLead, contactNumber);
-    sub = { id: Number(info.lastInsertRowid) };
-  }
+  const sub = teamSubmission(db, team);
+  const existing = teamPeople(db, team.id);
+  const hadPeople = existing.length > 0;
+  db.prepare(`UPDATE submissions SET company = ?, team_lead = COALESCE(NULLIF(?, ''), team_lead),
+      contact_number = COALESCE(NULLIF(?, ''), contact_number), updated_at = ? WHERE id = ?`)
+    .run(team.name, teamLead || '', contactNumber || '', now, sub.id);
 
-  const existing = isReupload ? db.prepare('SELECT * FROM attendees WHERE submission_id = ?').all(sub.id) : [];
-  const { matches, missing } = matchExisting(existing, rows);
+  const matches = matchExisting(existing, rows);
   const availStmt = db.prepare('SELECT day_id, available FROM availability WHERE attendee_id = ?');
   const insert = db.prepare(`INSERT INTO attendees
-    (event_id, submission_id, group_id, team_id, company, name, name_key, position, job_description, work_period, shirt_size, import_flag, import_issues)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const update = db.prepare(`UPDATE attendees SET group_id = ?, team_id = ?, company = ?, name = ?, name_key = ?, position = ?, job_description = ?,
+    (event_id, submission_id, group_id, team_id, company, name, name_key, position, job_description, work_period, shirt_size,
+     import_flag, import_issues, created_by, source)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'upload')`);
+  const update = db.prepare(`UPDATE attendees SET company = ?, name = ?, name_key = ?, position = ?, job_description = ?,
     work_period = ?, shirt_size = ?, import_flag = ?, import_issues = ?, updated_at = ? WHERE id = ?`);
   const setAvail = db.prepare(`INSERT INTO availability (attendee_id, day_id, available) VALUES (?,?,?)
     ON CONFLICT (attendee_id, day_id) DO UPDATE SET available = excluded.available`);
 
-  const counts = { new: 0, changed: 0, unchanged: 0, missing: missing.length, skipped: 0 };
+  const counts = { new: 0, changed: 0, unchanged: 0, skipped: 0 };
   rows.forEach((r, i) => {
-    const team = teams.get(Number(r.teamId)) || defaultTeam;
     const issuesJson = r.issues?.length ? JSON.stringify(r.issues.map((x) => x.message)) : null;
     const m = matches[i];
     let id;
     if (m) {
       const av = new Map(availStmt.all(m.id).map((a) => [a.day_id, a.available]));
-      const changed = rowDiffers(m, { ...r, teamId: team.id }, av);
+      const changed = rowDiffers(m, r, av);
       counts[changed ? 'changed' : 'unchanged']++;
-      update.run(team.group_id, team.id, company, r.name, nameKey(r.name), r.position, r.jobDescription, r.workPeriod, r.shirtSize,
-        isReupload ? (changed ? 'changed' : null) : null, issuesJson, now, m.id);
+      if (changed) {
+        update.run(r.company, r.name, nameKey(r.name), r.position, r.jobDescription, r.workPeriod, r.shirtSize,
+          'changed', issuesJson, now, m.id);
+        audit(db, userId, 'attendee.updated_by_upload', 'attendee', m.id, { name: r.name, company: r.company, team: team.name });
+      }
       id = m.id;
-      if (changed) audit(db, userId, 'attendee.updated_by_upload', 'attendee', id, { name: r.name, company, team: team.name });
     } else {
       counts.new++;
-      const info = insert.run(eventId, sub.id, team.group_id, team.id, company, r.name, nameKey(r.name), r.position, r.jobDescription,
-        r.workPeriod, r.shirtSize, isReupload ? 'new' : null, issuesJson);
+      const info = insert.run(team.event_id, sub.id, team.group_id, team.id, r.company, r.name, nameKey(r.name), r.position,
+        r.jobDescription, r.workPeriod, r.shirtSize, hadPeople ? 'new' : null, issuesJson, userId);
       id = Number(info.lastInsertRowid);
     }
     for (const dayId of dayIds) setAvail.run(id, dayId, r.availability?.[dayId] ? 1 : 0);
   });
 
-  const flagMissing = db.prepare(`UPDATE attendees SET import_flag = 'missing', updated_at = ? WHERE id = ?`);
-  for (const m of missing) flagMissing.run(now, m.id);
-
-  const summary = { ...counts, rows: rows.length };
+  const summary = { ...counts, rows: rows.length, companies: [...new Set(rows.map((r) => r.company))].length };
   db.prepare('INSERT INTO submission_files (submission_id, filename, content, uploaded_by, summary) VALUES (?,?,?,?,?)')
     .run(sub.id, filename, content, userId, JSON.stringify(summary));
-  audit(db, userId, isReupload ? 'submission.reuploaded' : 'submission.uploaded', 'submission', sub.id, { company, filename, team: defaultTeam.name, ...summary });
-  return { submissionId: sub.id, isReupload, ...summary };
+  audit(db, userId, hadPeople ? 'submission.added_to' : 'submission.uploaded', 'submission', sub.id, { team: team.name, filename, ...summary });
+  return { submissionId: sub.id, addedToExisting: hadPeople, ...summary };
 }
 
 export { SHIRT_SIZES, WORK_PERIODS };

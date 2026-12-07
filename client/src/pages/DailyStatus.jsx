@@ -82,7 +82,7 @@ export default function DailyStatus() {
                     const [sl, sk] = SHIRT[p.shirt];
                     return (
                       <tr key={p.id}>
-                        <td><div className="cell-name">{p.name}</div><div className="muted small">{p.position}{event.teams.length > 1 ? ` · ${p.team}` : ''}</div></td>
+                        <td><div className="cell-name">{p.name}</div><div className="muted small">{p.company}{p.position ? ` · ${p.position}` : ''}{event.teams.length > 1 ? ` · ${p.team}` : ''}</div></td>
                         <td className="hide-sm">{p.team}</td>
                         <td className="hide-sm"><span className="zone-pill">Z{p.zone}</span></td>
                         <td>{p.attendedAt ? <Badge kind="ok">Accredited {fmtTime(p.attendedAt)}</Badge> : <Badge kind="muted">Not yet</Badge>}</td>

@@ -51,7 +51,7 @@ async function invite(client, email, role, teams) {
 }
 
 const entry = (over = {}) => ({
-  name: 'Tola Ade', position: 'Rigger', jobDescription: 'Lighting rig', workPeriod: 'Before & During Event', shirtSize: 'L',
+  name: 'Tola Ade', company: 'Stagecraft', position: 'Rigger', jobDescription: 'Lighting rig', workPeriod: 'Before & During Event', shirtSize: 'L',
   availability: Object.fromEntries(ctx.days.map((d) => [d.id, true])), ...over,
 });
 
@@ -92,7 +92,7 @@ test('submitted entry is Pending in review, labelled with its author, hidden fro
   assert.equal(r.status, 200, JSON.stringify(r.data));
   submittedId = r.data.attendeeId;
   const queue = await reviewer.get('/api/submissions');
-  const sub = queue.data.find((s) => s.kind === 'individual' && s.team_name === 'Production');
+  const sub = queue.data.find((s) => s.team_name === 'Production');
   assert.ok(sub, 'individual entries submission exists');
   assert.equal(sub.pending, 1);
   const detail = await reviewer.get(`/api/submissions/${sub.id}`);
@@ -130,7 +130,7 @@ test('approved list shows zoned + published people of assigned teams only', asyn
   let approved = await leadProd.get('/api/tl/approved');
   assert.equal(approved.data.people.length, 0, 'not visible until published');
   const queue = await reviewer.get('/api/submissions');
-  const sub = queue.data.find((s) => s.kind === 'individual' && s.team_name === 'Production');
+  const sub = queue.data.find((s) => s.team_name === 'Production');
   assert.equal((await reviewer.post(`/api/submissions/${sub.id}/publish`)).status, 200);
   // Someone in Security (not Production's lead's team).
   const sec = await admin.post('/api/entries', { teamId: T.Security, action: 'submit', data: entry({ name: 'Sam Guard' }), zoneId: ctx.zones[0].id });
@@ -183,45 +183,58 @@ test('T-shirt off for Security: card shows No T-shirt and shirt cannot be collec
   assert.equal(log.data[0].details.cleared, 1);
 });
 
-test('upload: Team column per row, No T-shirt sizes cleared at import, clear-column for one team', async () => {
+test('upload: one team, several companies; Team Leads upload to their own teams; No T-shirt cleared; clear-column', async () => {
   const people = [
-    { name: 'Up One', position: 'Runner', job: 'x', period: 'Before Event Only', size: 'M' },
-    { name: 'Up Two', position: 'Guard', job: 'x', period: 'Before Event Only', size: 'XL', team: 'Security' },
-    { name: 'Up Three', position: 'Guard', job: 'x', period: 'Before Event Only', size: 'L', team: 'Nonexistent' },
-    { name: 'Tola Ade', position: 'Rigger', job: 'x', period: 'Before Event Only', size: 'L' },
+    { name: 'Up One', company: 'Stagecraft', position: 'Runner', job: 'x', period: 'Before Event Only', size: 'M' },
+    { name: 'Up Two', company: 'Lumen Stage', position: 'Rigger', job: 'x', period: 'Before Event Only', size: 'XL' },
+    { name: 'Tola Ade', company: 'Lumen Stage', position: 'Rigger', job: 'x', period: 'Before Event Only', size: 'L' },
+    { name: 'No Company', company: '', position: 'Runner', job: 'x', period: 'Before Event Only', size: 'S' },
   ];
-  const buf = await buildTemplate({ company: 'Stagecraft', days: SAMPLE_DAYS, people, teamColumn: true, rows: people.length });
-  const p = await admin.upload(buf, 'stagecraft.xlsx', T.Production);
+  const buf = await buildTemplate({ team: 'Production', teamLead: 'Pat', days: SAMPLE_DAYS, people, rows: people.length });
+  // A Team Lead can only upload to a team they oversee.
+  assert.equal((await leadProd.upload(buf, 'prod.xlsx', T.Security)).status, 404);
+  const p = await leadProd.upload(buf, 'prod.xlsx', T.Production);
   assert.equal(p.status, 200, JSON.stringify(p.data));
+  assert.equal((await leadBoth.post(`/api/uploads/${p.data.id}/confirm`, { rows: [] })).status, 404, 'previews are private to their uploader');
   const byName = Object.fromEntries(p.data.rows.map((r) => [r.name, r]));
-  assert.equal(byName['Up One'].teamId, T.Production);
-  assert.equal(byName['Up Two'].teamId, T.Security);
-  assert.equal(byName['Up Two'].shirtSize, '', 'No T-shirt team size cleared');
-  assert.ok(byName['Up Three'].issues.some((i) => i.code === 'team' && i.blocking));
-  // Duplicate flagged in both directions: upload row matches the individually entered Tola Ade.
+  assert.equal(byName['Up One'].company, 'Stagecraft');
+  assert.equal(byName['Up Two'].company, 'Lumen Stage');
+  assert.ok(byName['No Company'].issues.some((i) => i.code === 'missing_company' && i.blocking));
+  // Same name, different company: a new person, flagged against the one already entered (both directions).
+  assert.equal(byName['Tola Ade'].status, 'new');
   assert.ok(byName['Tola Ade'].issues.some((i) => i.code === 'duplicate_other' && /Production · Stagecraft/.test(i.message)));
 
-  // Preview clear of the shirt column for Production rows only (client-side), recorded on confirm.
+  // Fix the company in the preview, clear the shirt size on two selected rows, confirm.
   const rows = p.data.rows.map((r) => {
-    if (r.name === 'Up Three') return { ...r, teamId: T.Production, decision: 'import' };
-    const cleared = r.teamId === T.Production || r.name === 'Up Three' ? { shirtSize: '', shirtCleared: true } : {};
-    return { ...r, ...cleared, decision: r.issues.some((i) => i.code === 'duplicate_other') ? 'accept' : 'import' };
+    const fixed = r.name === 'No Company' ? { company: 'Shield Guard' } : {};
+    const cleared = ['Up One', 'Up Two'].includes(r.name) ? { shirtSize: '', shirtCleared: true } : {};
+    return { ...r, ...fixed, ...cleared, decision: r.issues.some((i) => i.code === 'duplicate_other') ? 'accept' : 'import' };
   });
-  const ok = await admin.post(`/api/uploads/${p.data.id}/confirm`, { rows, clears: [{ column: 'shirt_size', scope: 'Team Production', count: 3 }] });
+  const ok = await leadProd.post(`/api/uploads/${p.data.id}/confirm`, { rows, clears: [{ column: 'shirt_size', scope: '2 selected rows', count: 2 }] });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.companies, 3);
   const log = await admin.get('/api/audit?action=column.cleared');
-  assert.equal(log.data[0].details.cleared, 3);
+  assert.equal(log.data[0].details.cleared, 2);
+  // Uploaded people show in the Team Lead's My entries, In review, marked as uploaded.
+  const mine = (await leadProd.get('/api/entries')).data.filter((e) => e.uploaded);
+  assert.equal(mine.length, 4);
+  assert.ok(mine.every((e) => e.status === 'submitted'));
+  // The whole team is one submission for the Reviewer, with everyone Pending until zoned.
+  const sub = (await reviewer.get('/api/submissions')).data.find((s) => s.team_name === 'Production');
+  const det = await reviewer.get(`/api/submissions/${sub.id}`);
+  assert.equal(new Set(det.data.attendees.map((a) => a.company)).size, 3);
+  assert.ok(det.data.attendees.find((a) => a.id === submittedId).also_in.length >= 1);
 
-  // Team page clear-column on selected people only.
+  // Security does not receive T-shirts: sizes in its files are cleared at import.
+  const sec = await admin.upload(await buildTemplate({ days: SAMPLE_DAYS, rows: 1, people: [{ name: 'Gate Guard', company: 'Shield Guard', position: 'Guard', job: 'x', period: 'Before Event Only', size: 'XL' }] }), 'sec.xlsx', T.Security);
+  assert.equal(sec.data.rows[0].shirtSize, '');
+
+  // Team page clear-column on selected people only; required columns are never offered.
   const team = await admin.get(`/api/teams/${T.Production}`);
   const target = team.data.people.find((x) => x.name === 'Tola Ade' && x.shirt_size);
   const cl = await admin.post(`/api/teams/${T.Production}/clear-column`, { column: 'shirt_size', attendeeIds: [target.id] });
   assert.equal(cl.data.cleared, 1);
   assert.equal((await admin.post(`/api/teams/${T.Production}/clear-column`, { column: 'name' })).status, 400);
-  // Reviewer sees the duplicate flag on the individually entered person.
-  const sub = (await reviewer.get('/api/submissions')).data.find((s) => s.kind === 'individual' && s.team_name === 'Production');
-  const det = await reviewer.get(`/api/submissions/${sub.id}`);
-  assert.ok(det.data.attendees.find((a) => a.id === submittedId).also_in.length >= 1);
 });
 
 test('admin adding a person already in a bulk upload sees the match first', async () => {
@@ -275,7 +288,7 @@ test('Reviewer edits work period, days and a note; Team Lead sees the note once 
   });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal((await reviewer.patch(`/api/attendees/${id}/review`, { workPeriod: 'Sometimes' })).status, 400);
-  const sub = (await reviewer.get('/api/submissions')).data.find((s) => s.kind === 'individual' && s.team_name === 'Production');
+  const sub = (await reviewer.get('/api/submissions')).data.find((s) => s.team_name === 'Production');
   const p = (await reviewer.get(`/api/submissions/${sub.id}`)).data.attendees.find((x) => x.id === id);
   assert.equal(p.work_period, 'Before & During Event');
   assert.equal(p.availability[d1.id], false);

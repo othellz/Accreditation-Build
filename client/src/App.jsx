@@ -32,6 +32,7 @@ const NAV = [
   { to: '/overview', label: 'Overview', roles: ['admin'] },
   { to: '/entries', label: 'My entries', roles: ['team_lead'] },
   { to: '/add', label: 'Add person', roles: ['team_lead'] },
+  { to: '/upload', label: 'Upload', roles: ['team_lead'] },
   { to: '/approved', label: 'Approved', roles: ['team_lead'] },
   { to: '/status', label: 'Daily status', roles: ['team_lead'] },
   { to: '/teams', label: 'Teams', roles: ['admin'] },
@@ -112,7 +113,7 @@ export default function App() {
             <Routes>
               <Route path="/" element={<Navigate to={HOME[user.role]} replace />} />
               {can(user, 'admin') && <Route path="/overview" element={<Overview />} />}
-              {can(user, 'admin') && <Route path="/upload" element={<Upload />} />}
+              {can(user, 'team_lead') && <Route path="/upload" element={<Upload />} />}
               {can(user, 'reviewer') && <Route path="/zones" element={<Zones />} />}
               {can(user, 'reviewer') && <Route path="/review" element={<Queue />} />}
               {can(user, 'reviewer') && <Route path="/review/:id" element={<ReviewTable />} />}

@@ -79,12 +79,12 @@ export function scopeSql(db, user, alias = 'a') {
   return { sql: `${alias}.team_id IN (${scope.map(() => '?').join(',')})`, params: scope };
 }
 
-/** The team's "Individual entries" submission, created on first use. */
-export function individualSubmission(db, team) {
-  let sub = db.prepare(`SELECT * FROM submissions WHERE kind = 'individual' AND team_id = ?`).get(team.id);
+/** The team's submission: everyone in a team (uploaded or added one at a time) is reviewed together. */
+export function teamSubmission(db, team) {
+  let sub = db.prepare('SELECT * FROM submissions WHERE team_id = ? ORDER BY id LIMIT 1').get(team.id);
   if (!sub) {
     const info = db.prepare(`INSERT INTO submissions (event_id, group_id, kind, team_id, company, company_key)
-      VALUES (?,?, 'individual', ?,?,?)`).run(team.event_id, team.group_id, team.id, team.company, `team:${team.id}`);
+      VALUES (?,?, 'upload', ?,?,?)`).run(team.event_id, team.group_id, team.id, team.name, `team:${team.id}`);
     sub = db.prepare('SELECT * FROM submissions WHERE id = ?').get(Number(info.lastInsertRowid));
   }
   return sub;

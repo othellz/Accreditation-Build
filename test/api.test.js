@@ -90,32 +90,34 @@ test('reviewer defines zones', async () => {
   }
   assert.equal((await reviewer.post('/api/zones', { number: 11, name: 'Too high' })).status, 400);
   ctx = (await admin.get('/api/event')).data;
-  // Teams: one per company for these tests.
+  // Teams: people in a team can come from several companies.
   const staffG = ctx.groups.find((g) => g.name === 'Staff').id;
   const partnersG = ctx.groups.find((g) => g.name === 'Partners & Sponsors').id;
-  assert.equal((await reviewer.post('/api/teams', { groupId: staffG, name: 'X', company: 'Y' })).status, 403);
-  assert.equal((await admin.post('/api/teams', { groupId: staffG, name: 'Production', company: 'Stagecraft Productions' })).status, 200);
-  assert.equal((await admin.post('/api/teams', { groupId: partnersG, name: 'Brand Activation', company: 'Brightside Beverages' })).status, 200);
-  assert.equal((await admin.post('/api/teams', { groupId: staffG, name: 'Security', company: 'Stagecraft Productions', shirtRequired: false })).status, 200);
+  assert.equal((await reviewer.post('/api/teams', { groupId: staffG, name: 'X' })).status, 403);
+  assert.equal((await admin.post('/api/teams', { groupId: staffG, name: 'Production' })).status, 200);
+  assert.equal((await admin.post('/api/teams', { groupId: partnersG, name: 'Brand Activation' })).status, 200);
+  assert.equal((await admin.post('/api/teams', { groupId: staffG, name: 'Security', shirtRequired: false })).status, 200);
   ctx = (await admin.get('/api/event')).data;
 });
 
 let subA, subB;
 test('upload with preview, row errors and confirm', async () => {
-  const [a, b] = samplePeople();
-  const people = [...a.people, { name: '', position: 'Ghost', job: 'x', period: 'Before Event Only', size: 'M' },
+  const [a, , b] = samplePeople();
+  const people = [...a.people, { name: '', company: 'Stagecraft Productions', position: 'Ghost', job: 'x', period: 'Before Event Only', size: 'M' },
     { name: 'Odd Size', position: 'Runner', job: 'x', period: 'Sometimes', size: 'XXXXL' }, { ...a.people[0] }];
   const buf = await buildTemplate({ ...a, people, days: SAMPLE_DAYS, rows: people.length });
   const staff = ctx.teams.find((t) => t.name === 'Production').id;
   const p = await admin.upload(buf, a.file, staff);
   assert.equal(p.status, 200, JSON.stringify(p.data));
-  assert.equal(p.data.company, 'Stagecraft Productions');
   assert.equal(p.data.contactNumber, '+2348031234567');
+  // One file, several companies, each row carries its own.
+  assert.deepEqual([...new Set(p.data.rows.map((r) => r.company).filter(Boolean))].sort(), ['Lumen Stage & Sound Ltd', 'Stagecraft Productions']);
   assert.equal(p.data.rows.length, people.length);
   const codes = (r) => r.issues.map((i) => i.code);
   assert.ok(codes(p.data.rows.find((r) => r.position === 'Ghost')).includes('missing_name'));
   const odd = p.data.rows.find((r) => r.name === 'Odd Size');
   assert.ok(codes(odd).includes('shirt_size') && codes(odd).includes('work_period'));
+  assert.ok(odd.issues.some((i) => i.code === 'missing_company' && i.blocking), 'company is required on every row');
   assert.ok(codes(p.data.rows[0]).includes('duplicate'));
 
   // Unresolved rows block confirmation.
@@ -124,7 +126,7 @@ test('upload with preview, row errors and confirm', async () => {
 
   const rows = p.data.rows.map((r) => {
     if (r.position === 'Ghost') return { ...r, decision: 'skip' };
-    if (r.name === 'Odd Size') return { ...r, shirtSize: 'L', workPeriod: 'Before Event Only', decision: 'import' }; // fixed in preview
+    if (r.name === 'Odd Size') return { ...r, company: 'Lumen Stage & Sound Ltd', shirtSize: 'L', workPeriod: 'Before Event Only', decision: 'import' }; // fixed in preview
     if (r.issues.length) return { ...r, decision: 'accept' };
     return { ...r, decision: 'import' };
   });
@@ -236,8 +238,10 @@ test('reconciliation, close day, exports, audit immutability', async () => {
   assert.equal(rep.data.totals.accredited_today, 1);
   assert.equal(rep.data.totals.shirts_today, 1);
   assert.equal(rep.data.totals.approved, rep.data.totals.not_yet + 1);
-  assert.equal(rep.data.rows.length, 3, 'one row per team');
-  assert.equal(new Set(rep.data.rows.map((r) => r.company)).size, 2);
+  // Rows per company and team; companies come from each person, so one team can show several.
+  const companies = new Set(rep.data.rows.map((r) => r.company));
+  for (const c of ['Stagecraft Productions', 'Lumen Stage & Sound Ltd', 'Brightside Beverages', 'Cene']) assert.ok(companies.has(c), c);
+  assert.ok(rep.data.rows.filter((r) => r.team_name === 'Production').length >= 2);
   assert.equal((await acc1.get(`/api/reconcile?dayId=${day2}`)).status, 403);
   const counts = await acc1.get('/api/accredit/counts');
   assert.equal(counts.status, 200);
@@ -259,24 +263,27 @@ test('reconciliation, close day, exports, audit immutability', async () => {
   assert.throws(() => db.prepare("UPDATE audit_log SET action = 'x'").run(), /immutable/);
 });
 
-test('re-upload updates rows, keeps zones and check-ins, flags missing people', async () => {
+test('a later upload adds to the team: updates matches, keeps zones and check-ins, flags nobody missing', async () => {
   const [a] = samplePeople();
   const before = await reviewer.get(`/api/submissions/${subA}`);
   const changed = a.people.slice(1).map((p, i) => (i === 0 ? { ...p, position: 'Head Rigger' } : p));
-  changed.push({ name: 'New Person', position: 'Runner', job: 'Late addition', period: 'Before & During Event', size: 'M' });
+  changed.push({ name: 'New Person', company: 'Shield Guard Services', position: 'Runner', job: 'Late addition', period: 'Before & During Event', size: 'M' });
   const staff = ctx.teams.find((t) => t.name === 'Production').id;
   const p = await admin.upload(await buildTemplate({ ...a, people: changed, days: SAMPLE_DAYS }), 'v2.xlsx', staff);
   assert.equal(p.status, 200);
-  assert.equal(p.data.existingSubmission.id, subA);
-  assert.ok(p.data.missing.length >= 1);
-  assert.ok(p.data.rows.some((r) => r.status === 'new'));
+  assert.equal(p.data.existingTeam.people, before.data.attendees.length);
+  assert.equal(p.data.rows.filter((r) => r.status === 'new').length, 1);
+  assert.equal(p.data.rows.filter((r) => r.status === 'changed').length, 1);
   const ok = await admin.post(`/api/uploads/${p.data.id}/confirm`, { rows: p.data.rows.map((r) => ({ ...r, decision: r.issues.length ? 'accept' : 'import' })) });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.submissionId, subA, 'same team, same submission');
   const after = await reviewer.get(`/api/submissions/${subA}`);
   assert.equal(after.data.attendees.length, before.data.attendees.length + 1);
   const zonedBefore = before.data.attendees.filter((x) => x.zone_id).length;
   assert.equal(after.data.attendees.filter((x) => x.zone_id).length, zonedBefore);
-  assert.ok(after.data.attendees.some((x) => x.import_flag === 'missing'));
+  assert.ok(!after.data.attendees.some((x) => x.import_flag === 'missing'), 'people left out of a later file stay as they were');
+  assert.ok(after.data.attendees.some((x) => x.name === a.people[0].name && x.import_flag !== 'missing'));
+  assert.ok(after.data.attendees.some((x) => x.position === 'Head Rigger' && x.import_flag === 'changed'));
   assert.ok(after.data.attendees.some((x) => x.import_flag === 'new' && x.status === 'pending'));
   assert.equal(after.data.files.length, 2);
 });

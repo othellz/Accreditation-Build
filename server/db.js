@@ -50,14 +50,15 @@ CREATE TABLE IF NOT EXISTS groups (
   UNIQUE (event_id, name)
 );
 
--- A team (department) is a named subset of a group, run for one company.
+-- A team is a named list of people under a group, usually run by a Team Lead. People in it can come
+-- from different companies; each person carries their own company. A team is one submission for review.
 CREATE TABLE IF NOT EXISTS teams (
   id INTEGER PRIMARY KEY,
   event_id INTEGER NOT NULL REFERENCES events(id),
   group_id INTEGER NOT NULL REFERENCES groups(id),
   name TEXT NOT NULL,
   name_key TEXT NOT NULL,
-  company TEXT NOT NULL,
+  company TEXT NOT NULL DEFAULT '',            -- unused: companies are per person
   shirt_required INTEGER NOT NULL DEFAULT 1,
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -99,7 +100,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   event_id INTEGER NOT NULL REFERENCES events(id),
   group_id INTEGER NOT NULL REFERENCES groups(id),
   kind TEXT NOT NULL DEFAULT 'upload' CHECK (kind IN ('upload','individual')),
-  team_id INTEGER REFERENCES teams(id),        -- set for 'individual' (one per team)
+  team_id INTEGER REFERENCES teams(id),        -- the team this submission is for (one per team)
   company TEXT NOT NULL,
   company_key TEXT NOT NULL,
   team_lead TEXT NOT NULL DEFAULT '',
@@ -154,7 +155,8 @@ CREATE TABLE IF NOT EXISTS attendees (
   import_flag TEXT,           -- new | changed | missing (latest re-upload result)
   import_issues TEXT,         -- JSON array of issue strings accepted at import
   walkup_reason TEXT,
-  created_by INTEGER REFERENCES users(id),     -- who entered the person individually
+  created_by INTEGER REFERENCES users(id),     -- who added the person (form or upload)
+  source TEXT,                                 -- 'form' | 'upload' (NULL for people that predate this)
   reviewed_at TEXT,                            -- first zone/remove action by a Reviewer
   review_note TEXT,                            -- Reviewer's note, shown to the Team Lead once decided
   review_note_at TEXT,
@@ -278,9 +280,54 @@ function migrate(db) {
 
 /** Columns added after a table first shipped; safe to run on every start. */
 function addColumns(db) {
-  const cols = { attendees: ['review_note TEXT', 'review_note_at TEXT', 'review_note_by INTEGER REFERENCES users(id)'] };
+  const cols = { attendees: ['review_note TEXT', 'review_note_at TEXT', 'review_note_by INTEGER REFERENCES users(id)', 'source TEXT'] };
   for (const [table, defs] of Object.entries(cols)) {
     for (const def of defs) if (!hasColumn(db, table, def.split(' ')[0])) db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`);
+  }
+}
+
+/**
+ * One submission per team. Databases from before this rule kept one submission per company file plus
+ * one per team for individual entries; move everyone into their team's submission.
+ */
+function consolidateTeamSubmissions(db) {
+  const stray = db.prepare(`SELECT DISTINCT a.team_id FROM attendees a LEFT JOIN submissions s ON s.id = a.submission_id
+    WHERE a.submission_id IS NOT NULL AND a.team_id IS NOT NULL AND (s.team_id IS NULL OR s.team_id != a.team_id)`).all();
+  const dupes = db.prepare(`SELECT team_id FROM submissions WHERE team_id IS NOT NULL GROUP BY team_id HAVING COUNT(*) > 1`).all();
+  if (!stray.length && !dupes.length) return;
+  const rank = { uploaded: 0, in_review: 1, published: 2 };
+  db.exec('BEGIN');
+  try {
+    const teams = new Set([...stray, ...dupes].map((r) => r.team_id));
+    for (const teamId of teams) {
+      const team = db.prepare('SELECT * FROM teams WHERE id = ?').get(teamId);
+      if (!team) continue;
+      const sources = db.prepare(`SELECT DISTINCT s.* FROM submissions s JOIN attendees a ON a.submission_id = s.id WHERE a.team_id = ?
+        UNION SELECT * FROM submissions WHERE team_id = ?`).all(teamId, teamId);
+      let target = db.prepare('SELECT * FROM submissions WHERE team_id = ? ORDER BY id LIMIT 1').get(teamId);
+      if (!target) {
+        const id = Number(db.prepare(`INSERT INTO submissions (event_id, group_id, kind, team_id, company, company_key) VALUES (?,?, 'upload', ?,?,?)`)
+          .run(team.event_id, team.group_id, teamId, team.name, `team:${teamId}`).lastInsertRowid);
+        target = db.prepare('SELECT * FROM submissions WHERE id = ?').get(id);
+      }
+      // Keep people visible at the gate: published if any source was published.
+      const best = sources.reduce((m, x) => (rank[x.status] > rank[m.status] ? x : m), target);
+      const lead = sources.find((x) => x.team_lead) || {};
+      db.prepare(`UPDATE submissions SET company = ?, status = ?, published_at = COALESCE(published_at, ?), published_by = COALESCE(published_by, ?),
+          team_lead = CASE WHEN team_lead = '' THEN ? ELSE team_lead END, contact_number = CASE WHEN contact_number = '' THEN ? ELSE contact_number END
+          WHERE id = ?`).run(team.name, best.status, best.published_at ?? null, best.published_by ?? null, lead.team_lead || '', lead.contact_number || '', target.id);
+      db.prepare('UPDATE attendees SET submission_id = ? WHERE team_id = ? AND submission_id IS NOT NULL').run(target.id, teamId);
+      for (const src of sources) {
+        if (src.id === target.id) continue;
+        db.prepare('UPDATE submission_files SET submission_id = ? WHERE submission_id = ?').run(target.id, src.id);
+      }
+    }
+    db.exec(`DELETE FROM submissions WHERE id NOT IN (SELECT DISTINCT submission_id FROM attendees WHERE submission_id IS NOT NULL)
+      AND id NOT IN (SELECT DISTINCT submission_id FROM submission_files) AND (team_id IS NULL OR id NOT IN (SELECT MIN(id) FROM submissions GROUP BY team_id))`);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
   }
 }
 
@@ -292,6 +339,7 @@ export function openDb(file) {
   migrate(db);
   addColumns(db);
   db.exec(INDEXES);
+  consolidateTeamSubmissions(db);
   return db;
 }
 

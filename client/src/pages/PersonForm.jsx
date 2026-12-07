@@ -19,6 +19,7 @@ export const emptyEntry = (days) => ({
 export default function PersonForm({ mode, teamId: initialTeam, data: initial, zoneId: initialZone, attendeeId, onSubmit, busy, error }) {
   const { user, event } = useSession();
   const isAdmin = user.role === 'admin';
+  const [companies, setCompanies] = useState([]);
   const teams = event.teams.filter((t) => !t.archived || t.id === Number(initialTeam));
   const [teamId, setTeamId] = useState(initialTeam || (teams.length === 1 ? teams[0].id : ''));
   const [f, setF] = useState(() => ({ ...emptyEntry(event.days), ...(initial || {}) }));
@@ -28,6 +29,12 @@ export default function PersonForm({ mode, teamId: initialTeam, data: initial, z
   const nameRef = useRef(null);
   const team = teams.find((t) => t.id === Number(teamId));
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+
+  // Companies already in this team, offered as suggestions (people in a team can come from several companies).
+  useEffect(() => {
+    if (!team) { setCompanies([]); return; }
+    get(`/teams/${team.id}/companies`).then(setCompanies).catch(() => setCompanies([]));
+  }, [team?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reset when a different record is loaded.
   useEffect(() => { setF({ ...emptyEntry(event.days), ...(initial || {}) }); setTeamId(initialTeam || (teams.length === 1 ? teams[0].id : '')); }, [initial, initialTeam]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -51,6 +58,7 @@ export default function PersonForm({ mode, teamId: initialTeam, data: initial, z
     const m = [];
     if (!team) m.push('team');
     if (!f.name.trim()) m.push('name');
+    if (!f.company.trim()) m.push('company');
     if (!f.workPeriod) m.push('work period');
     if (team?.shirt_required && !f.shirtSize) m.push('T-shirt size');
     return m;
@@ -61,7 +69,7 @@ export default function PersonForm({ mode, teamId: initialTeam, data: initial, z
     if (!team?.shirt_required) data.shirtSize = '';
     onSubmit({ action, teamId: Number(teamId), data, zoneId: zoneId ? Number(zoneId) : undefined }, () => {
       // After a successful new entry: keep the team, clear the person.
-      setF(emptyEntry(event.days));
+      setF({ ...emptyEntry(event.days), company: data.company }); // keep the company for the next person
       setZoneId('');
       setDups([]);
       nameRef.current?.focus();
@@ -77,19 +85,14 @@ export default function PersonForm({ mode, teamId: initialTeam, data: initial, z
           <div className="pf-team">
             <span className="muted small">Team</span>
             <b>{team?.name || '—'}</b>
-            <span className="muted small">{team ? `${team.group_name} · ${team.company}` : ''}</span>
+            <span className="muted small">{team ? team.group_name : ''}</span>
           </div>
         ) : (
           <label>Team
             <select value={teamId} onChange={(e) => setTeamId(e.target.value)} required>
               <option value="">Choose a team…</option>
-              {teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.company}</option>)}
+              {teams.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.group_name}</option>)}
             </select>
-          </label>
-        )}
-        {team && (
-          <label>Company
-            <input value={isAdmin ? (f.company || team.company) : team.company} readOnly={!isAdmin} onChange={set('company')} />
           </label>
         )}
       </section>
@@ -110,6 +113,11 @@ export default function PersonForm({ mode, teamId: initialTeam, data: initial, z
             ) : <div>Continuing. The Reviewer will see the duplicate flag.</div>}
           </div>
         )}
+        <label>Company
+          <input value={f.company} onChange={set('company')} list="team-companies" required autoComplete="off" placeholder="The company this person works for" />
+          <datalist id="team-companies">{companies.map((c) => <option key={c} value={c} />)}</datalist>
+          {companies.length > 0 && <span className="hint">Pick one already in this team, or type a new company.</span>}
+        </label>
         <label>Position<input value={f.position} onChange={set('position')} placeholder="e.g. Stage Manager" /></label>
         <label>Event job description
           <textarea rows={2} value={f.jobDescription} onChange={set('jobDescription')} placeholder="What they will do at the event, in plain words" />

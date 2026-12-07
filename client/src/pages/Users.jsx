@@ -137,7 +137,7 @@ function TeamPicker({ value, onChange }) {
           <div className="chips">
             {teams.map((t) => (
               <button type="button" key={t.id} className={`chip-toggle ${value.includes(t.id) ? 'on' : ''}`} onClick={() => toggle(t.id)} aria-pressed={value.includes(t.id)}>
-                {value.includes(t.id) ? '✓ ' : ''}{t.name} <span className="muted">· {t.company}</span>
+                {value.includes(t.id) ? '✓ ' : ''}{t.name} <span className="muted">· {t.group_name}</span>
               </button>
             ))}
           </div>

@@ -1,5 +1,5 @@
 // Demo data for a dry run: users for each role, the Flytime Fest event, sample zones
-// and two company submissions waiting for review. Only runs on an empty database.
+// and one uploaded file per team (mixed companies) waiting for review. Only runs on an empty database.
 import { openDb, tx } from './db.js';
 import { hashPassword } from './auth.js';
 import { createEvent } from './routes/admin.js';
@@ -45,9 +45,9 @@ const ids = tx(db, () => {
   out.event = createEvent(db, out.admin, 'Flytime Fest 2026', SAMPLE_DAYS);
   const groupIds = db.prepare('SELECT id FROM groups WHERE event_id = ? ORDER BY id').all(out.event).map((g) => g.id);
   out.teams = {};
-  for (const [name, company, gi, shirts] of SAMPLE_TEAMS) {
-    out.teams[name] = Number(db.prepare('INSERT INTO teams (event_id, group_id, name, name_key, company, shirt_required) VALUES (?,?,?,?,?,?)')
-      .run(out.event, groupIds[gi], name, nameKey(name), company, shirts ? 1 : 0).lastInsertRowid);
+  for (const [name, gi, shirts] of SAMPLE_TEAMS) {
+    out.teams[name] = Number(db.prepare(`INSERT INTO teams (event_id, group_id, name, name_key, company, shirt_required) VALUES (?,?,?,?,'',?)`)
+      .run(out.event, groupIds[gi], name, nameKey(name), shirts ? 1 : 0).lastInsertRowid);
   }
   for (const [email, , , teams] of users) {
     for (const t of teams || []) db.prepare('INSERT INTO user_teams (user_id, team_id) VALUES (?,?)').run(userIds[email], out.teams[t]);
@@ -62,9 +62,10 @@ const samples = samplePeople();
 for (const s of samples) {
   const buf = await buildTemplate({ ...s, days: SAMPLE_DAYS, rows: s.people.length + 5 });
   const parsed = await parseWorkbook(buf, days);
-  const rows = validateRows(db, ids.event, { company: parsed.company, defaultTeamId: ids.teams[s.team], rows: parsed.rows });
+  const team = db.prepare('SELECT * FROM teams WHERE id = ?').get(ids.teams[s.team]);
+  const rows = validateRows(db, ids.event, { team, rows: parsed.rows });
   tx(db, () => commitImport(db, {
-    eventId: ids.event, defaultTeamId: ids.teams[s.team], company: parsed.company, teamLead: parsed.teamLead,
+    team, teamLead: parsed.teamLead,
     contactNumber: parsed.contactNumber, rows, dayIds: parsed.dayIds, filename: s.file, content: buf, userId: ids.admin,
   }));
 }

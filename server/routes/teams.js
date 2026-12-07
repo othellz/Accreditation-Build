@@ -5,7 +5,7 @@ import {
   HttpError, audit, cleanText, intParam, nameKey, nowISO, normalizeShirtSize, normalizeWorkPeriod, SHIRT_SIZES, WORK_PERIODS,
 } from '../util.js';
 import {
-  VISIBLE_SQL, requireEvent, getDays, getDay, defaultDay, teamForUser, scopeSql, individualSubmission,
+  VISIBLE_SQL, requireEvent, getDays, getDay, defaultDay, teamForUser, scopeSql, teamSubmission,
 } from '../model.js';
 import { duplicatesOf } from '../importer.js';
 
@@ -36,8 +36,9 @@ function readEntry(db, ev, team, user, body, { draft }) {
   const days = getDays(db, ev.id);
   const availability = {};
   for (const day of days) availability[day.id] = !!d.availability?.[day.id];
-  // Team Leads always use the team's company; the Admin may change it.
-  const company = user.role === 'admin' && cleanText(d.company) ? cleanText(d.company) : team.company;
+  // Each person carries their own company; a team can mix companies.
+  const company = cleanText(d.company);
+  if (!draft && !company) throw new HttpError(400, 'Company is required');
   return {
     name, company, position: cleanText(d.position), jobDescription: String(d.jobDescription || '').trim(),
     workPeriod: workPeriod || '', shirtSize: shirtSize || '', availability,
@@ -63,6 +64,7 @@ export function teamRoutes(db) {
         (SELECT COUNT(*) FROM attendees a WHERE a.team_id = t.id) AS people,
         (SELECT COUNT(*) FROM attendees a WHERE a.team_id = t.id AND a.removed = 0 AND a.zone_id IS NULL) AS pending,
         (SELECT COUNT(*) FROM entry_drafts d WHERE d.team_id = t.id) AS drafts,
+        (SELECT COUNT(DISTINCT a.company) FROM attendees a WHERE a.team_id = t.id) AS companies,
         (SELECT group_concat(COALESCE(NULLIF(u.name, ''), u.email), ', ') FROM user_teams ut JOIN users u ON u.id = ut.user_id
            WHERE ut.team_id = t.id AND u.active = 1) AS leads
       FROM teams t JOIN groups g ON g.id = t.group_id WHERE t.event_id = ? ORDER BY g.id, t.name`).all(ev.id));
@@ -72,15 +74,14 @@ export function teamRoutes(db) {
     const ev = requireEvent(db);
     const b = req.body || {};
     const name = cleanText(b.name);
-    const company = cleanText(b.company);
-    if (!name || !company) throw new HttpError(400, 'Team name and company are required');
+    if (!name) throw new HttpError(400, 'Team name is required');
     const group = db.prepare('SELECT * FROM groups WHERE id = ? AND event_id = ? AND archived = 0').get(Number(b.groupId), ev.id);
     if (!group) throw new HttpError(400, 'Pick an active accreditation group');
     try {
-      const info = db.prepare('INSERT INTO teams (event_id, group_id, name, name_key, company, shirt_required) VALUES (?,?,?,?,?,?)')
-        .run(ev.id, group.id, name, nameKey(name), company, b.shirtRequired === false ? 0 : 1);
+      const info = db.prepare(`INSERT INTO teams (event_id, group_id, name, name_key, company, shirt_required) VALUES (?,?,?,?,'',?)`)
+        .run(ev.id, group.id, name, nameKey(name), b.shirtRequired === false ? 0 : 1);
       const id = Number(info.lastInsertRowid);
-      audit(db, req.user.id, 'team.created', 'team', id, { name, company, group: group.name, shirtRequired: b.shirtRequired !== false });
+      audit(db, req.user.id, 'team.created', 'team', id, { name, group: group.name, shirtRequired: b.shirtRequired !== false });
       res.json({ id });
     } catch (e) {
       if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'A team with this name exists');
@@ -95,28 +96,26 @@ export function teamRoutes(db) {
     const people = db.prepare('SELECT COUNT(*) AS n FROM attendees WHERE team_id = ?').get(team.id).n;
     const next = {
       name: b.name !== undefined ? cleanText(b.name) : team.name,
-      company: b.company !== undefined ? cleanText(b.company) : team.company,
       group_id: b.groupId !== undefined ? Number(b.groupId) : team.group_id,
       archived: b.archived !== undefined ? (b.archived ? 1 : 0) : team.archived,
       shirt_required: b.shirtRequired !== undefined ? (b.shirtRequired ? 1 : 0) : team.shirt_required,
     };
-    if (!next.name || !next.company) throw new HttpError(400, 'Team name and company are required');
-    if (people && (next.company !== team.company || next.group_id !== team.group_id)) {
-      throw new HttpError(409, 'Company and group can only change while the team has no people');
+    if (!next.name) throw new HttpError(400, 'Team name is required');
+    if (people && next.group_id !== team.group_id) {
+      throw new HttpError(409, 'The group can only change while the team has no people');
     }
     if (next.group_id !== team.group_id && !db.prepare('SELECT 1 FROM groups WHERE id = ? AND event_id = ?').get(next.group_id, ev.id)) {
       throw new HttpError(400, 'Pick a group');
     }
     const result = tx(db, () => {
       try {
-        db.prepare('UPDATE teams SET name = ?, name_key = ?, company = ?, group_id = ?, archived = ?, shirt_required = ? WHERE id = ?')
-          .run(next.name, nameKey(next.name), next.company, next.group_id, next.archived, next.shirt_required, team.id);
+        db.prepare('UPDATE teams SET name = ?, name_key = ?, group_id = ?, archived = ?, shirt_required = ? WHERE id = ?')
+          .run(next.name, nameKey(next.name), next.group_id, next.archived, next.shirt_required, team.id);
       } catch (e) {
         if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'A team with this name exists');
         throw e;
       }
-      db.prepare(`UPDATE submissions SET company = ?, group_id = ? WHERE kind = 'individual' AND team_id = ?`)
-        .run(next.company, next.group_id, team.id);
+      db.prepare('UPDATE submissions SET company = ?, group_id = ? WHERE team_id = ?').run(next.name, next.group_id, team.id);
       let cleared = 0;
       // The team setting always wins: switching shirts off clears every size in the team.
       if (team.shirt_required && !next.shirt_required) {
@@ -129,9 +128,9 @@ export function teamRoutes(db) {
       if (team.shirt_required !== next.shirt_required) {
         audit(db, req.user.id, 'team.shirt_rule_changed', 'team', team.id, { team: next.name, shirtRequired: !!next.shirt_required, cleared });
       }
-      if (team.name !== next.name || team.archived !== next.archived || team.company !== next.company || team.group_id !== next.group_id) {
+      if (team.name !== next.name || team.archived !== next.archived || team.group_id !== next.group_id) {
         audit(db, req.user.id, next.archived && !team.archived ? 'team.archived' : 'team.updated', 'team', team.id, {
-          from: { name: team.name, company: team.company, archived: team.archived }, to: { name: next.name, company: next.company, archived: next.archived },
+          from: { name: team.name, archived: team.archived }, to: { name: next.name, archived: next.archived },
         });
       }
       return { cleared };
@@ -147,7 +146,8 @@ export function teamRoutes(db) {
       .get(team.id, team.id).n;
     if (used) throw new HttpError(409, 'This team has people or drafts. Archive it instead.');
     tx(db, () => {
-      db.prepare(`DELETE FROM submissions WHERE kind = 'individual' AND team_id = ?`).run(team.id);
+      db.prepare('DELETE FROM submission_files WHERE submission_id IN (SELECT id FROM submissions WHERE team_id = ?)').run(team.id);
+      db.prepare('DELETE FROM submissions WHERE team_id = ?').run(team.id);
       db.prepare('DELETE FROM user_teams WHERE team_id = ?').run(team.id);
       db.prepare('DELETE FROM teams WHERE id = ?').run(team.id);
       audit(db, req.user.id, 'team.deleted', 'team', team.id, { name: team.name });
@@ -193,6 +193,14 @@ export function teamRoutes(db) {
 
   // ---------- Individual entry (F27, F28, F33, F34, F41) ----------
 
+  // Companies already in a team, offered as suggestions on the Add person form.
+  r.get('/teams/:id/companies', lead, (req, res) => {
+    const ev = requireEvent(db);
+    const team = teamForUser(db, ev.id, req.user, intParam(req.params.id));
+    res.json(db.prepare(`SELECT company, COUNT(*) AS n FROM attendees WHERE team_id = ? AND company != '' GROUP BY company ORDER BY n DESC, company LIMIT 50`)
+      .all(team.id).map((r) => r.company));
+  });
+
   // Duplicate check while typing: within the team and across every submission.
   r.get('/entries/duplicates', lead, (req, res) => {
     const ev = requireEvent(db);
@@ -201,10 +209,10 @@ export function teamRoutes(db) {
   });
 
   function createPerson(team, entry, user, zone, createdBy = user.id) {
-    const sub = individualSubmission(db, team);
+    const sub = teamSubmission(db, team);
     const now = nowISO();
     const info = db.prepare(`INSERT INTO attendees (event_id, submission_id, group_id, team_id, company, name, name_key, position,
-        job_description, work_period, shirt_size, zone_id, created_by, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        job_description, work_period, shirt_size, zone_id, created_by, reviewed_at, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'form')`)
       .run(team.event_id, sub.id, team.group_id, team.id, entry.company, entry.name, nameKey(entry.name), entry.position,
         entry.jobDescription, entry.workPeriod, entry.shirtSize, zone?.id ?? null, createdBy, zone ? now : null);
     const id = Number(info.lastInsertRowid);
@@ -323,7 +331,6 @@ export function teamRoutes(db) {
     const a = loadPerson(ev, req.user, intParam(req.params.id), { forChange: true });
     const team = teamForUser(db, ev.id, req.user, a.team_id);
     const entry = readEntry(db, ev, team, req.user, req.body?.data, { draft: false });
-    if (req.user.role !== 'admin') entry.company = a.company;
     tx(db, () => {
       db.prepare(`UPDATE attendees SET company = ?, name = ?, name_key = ?, position = ?, job_description = ?, work_period = ?, shirt_size = ?, updated_at = ?
         WHERE id = ?`).run(entry.company, entry.name, nameKey(entry.name), entry.position, entry.jobDescription, entry.workPeriod, entry.shirtSize, nowISO(), a.id);
@@ -342,7 +349,7 @@ export function teamRoutes(db) {
     const ev = requireEvent(db);
     const a = loadPerson(ev, req.user, intParam(req.params.id), { forChange: true });
     if (a.reviewed_at) throw new HttpError(409, 'The Reviewer has already acted on this person.');
-    if (!a.created_by) throw new HttpError(409, 'Only individually entered people can be withdrawn. Uploaded people are removed in review.');
+    if (!a.created_by) throw new HttpError(409, 'This person cannot be withdrawn. Ask the Reviewer to remove them instead.');
     const used = db.prepare(`SELECT (SELECT COUNT(*) FROM attendance WHERE attendee_id = ?) + (SELECT COUNT(*) FROM shirt_collections WHERE attendee_id = ?) AS n`).get(a.id, a.id).n;
     if (used) throw new HttpError(409, 'This person already has check-ins');
     const draftId = tx(db, () => {
@@ -366,12 +373,13 @@ export function teamRoutes(db) {
       WHERE x.event_id = ? AND x.created_by = ? AND ${scope.sql} ORDER BY x.updated_at DESC`).all(ev.id, req.user.id, ...scope.params)
       .map((d) => { const data = JSON.parse(d.data); return { kind: 'draft', id: d.id, teamId: d.team_id, team: d.team, name: data.name, position: data.position, status: 'draft', updatedAt: d.updated_at, editable: true }; });
     const ps = scopeSql(db, req.user, 'a');
-    const people = db.prepare(`SELECT a.id, a.team_id, a.name, a.position, a.removed, a.reviewed_at, a.updated_at, t.name AS team, z.number AS zone_number,
-        a.review_note, a.review_note_at,
+    const people = db.prepare(`SELECT a.id, a.team_id, a.name, a.company, a.position, a.removed, a.reviewed_at, a.updated_at, t.name AS team, z.number AS zone_number,
+        a.review_note, a.review_note_at, a.source,
         CASE WHEN ${VISIBLE_SQL} THEN 1 ELSE 0 END AS visible
       FROM attendees a JOIN teams t ON t.id = a.team_id LEFT JOIN submissions s ON s.id = a.submission_id LEFT JOIN zones z ON z.id = a.zone_id
       WHERE a.event_id = ? AND a.created_by = ? AND ${ps.sql} ORDER BY a.updated_at DESC`).all(ev.id, req.user.id, ...ps.params)
-      .map((a) => ({ kind: 'person', id: a.id, teamId: a.team_id, team: a.team, name: a.name, position: a.position, status: entryStatus(a),
+      .map((a) => ({ kind: 'person', id: a.id, teamId: a.team_id, team: a.team, name: a.name, company: a.company, position: a.position, status: entryStatus(a),
+        uploaded: a.source === 'upload',
         zone: a.visible ? a.zone_number : null, updatedAt: a.updated_at, editable: !a.reviewed_at,
         // The Reviewer's note is shared once a decision is made (approved or not approved).
         note: ['approved', 'not_approved'].includes(entryStatus(a)) && a.review_note ? { text: a.review_note, at: a.review_note_at } : null }));
@@ -386,7 +394,7 @@ export function teamRoutes(db) {
     const params = [ev.id, ...scope.params];
     let extra = '';
     if (req.query.teamId) { extra += ' AND a.team_id = ?'; params.push(Number(req.query.teamId)); }
-    const people = db.prepare(`SELECT a.id, a.name, a.position, a.work_period, t.name AS team, t.id AS team_id, z.number AS zone_number, z.name AS zone_name
+    const people = db.prepare(`SELECT a.id, a.name, a.company, a.position, a.work_period, t.name AS team, t.id AS team_id, z.number AS zone_number, z.name AS zone_name
       FROM attendees a JOIN teams t ON t.id = a.team_id LEFT JOIN submissions s ON s.id = a.submission_id JOIN zones z ON z.id = a.zone_id
       WHERE a.event_id = ? AND ${VISIBLE_SQL} AND ${scope.sql}${extra} ORDER BY t.name, a.name`).all(...params);
     const days = getDays(db, ev.id);
@@ -409,12 +417,12 @@ export function teamRoutes(db) {
     const params = [day.id, ev.id, ...scope.params];
     let extra = '';
     if (req.query.teamId) { extra = ' AND a.team_id = ?'; params.push(Number(req.query.teamId)); }
-    const people = db.prepare(`SELECT a.id, a.name, a.position, t.name AS team, t.id AS team_id, t.shirt_required, z.number AS zone_number,
+    const people = db.prepare(`SELECT a.id, a.name, a.company, a.position, t.name AS team, t.id AS team_id, t.shirt_required, z.number AS zone_number,
         att.at AS attended_at, sc.at AS shirt_at
       FROM attendees a JOIN teams t ON t.id = a.team_id LEFT JOIN submissions s ON s.id = a.submission_id JOIN zones z ON z.id = a.zone_id
       LEFT JOIN attendance att ON att.attendee_id = a.id AND att.day_id = ? LEFT JOIN shirt_collections sc ON sc.attendee_id = a.id
       WHERE a.event_id = ? AND ${VISIBLE_SQL} AND ${scope.sql}${extra} ORDER BY t.name, a.name`).all(...params)
-      .map((p) => ({ id: p.id, name: p.name, position: p.position, team: p.team, teamId: p.team_id, zone: p.zone_number,
+      .map((p) => ({ id: p.id, name: p.name, company: p.company, position: p.position, team: p.team, teamId: p.team_id, zone: p.zone_number,
         attendedAt: p.attended_at, shirt: !p.shirt_required ? 'no_tshirt' : p.shirt_at ? 'yes' : 'no' }));
     // Team totals use the reconciliation definitions (accredited = attendance records on the day).
     const tparams = [day.id, ev.id, ...scope.params];

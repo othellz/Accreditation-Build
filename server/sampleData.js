@@ -22,40 +22,55 @@ function make(n, seed, roles, first = FIRST, last = LAST) {
   return out;
 }
 
-// Teams for the demo: [name, company, group index, receives T-shirts]
+// Teams for the demo: [name, group index, receives T-shirts]
 export const SAMPLE_TEAMS = [
-  ['Production', 'Stagecraft Productions', 0, true],
-  ['Security', 'Stagecraft Productions', 0, false],
-  ['Brand Activation', 'Brightside Beverages', 1, true],
+  ['Production', 0, true],
+  ['Security', 0, false],
+  ['Brand Activation', 1, true],
 ];
 
+// One file per team. A team's file can hold people from several companies.
 export function samplePeople() {
+  const production = make(24, 1, [
+    ['Stage Manager', 'Runs the main stage changeovers'],
+    ['Rigger', 'Truss and lighting rig setup, backstage'],
+    ['Sound Engineer', 'Front of house mix and monitors'],
+    ['Runner', 'Moves equipment between stores and stage'],
+  ]);
   return [
     {
-      file: 'Stagecraft_Productions.xlsx',
-      company: 'Stagecraft Productions',
+      file: 'Production_team.xlsx',
+      team: 'Production',
       teamLead: 'Kunle Ajayi',
       contact: '0803 123 4567',
-      team: 'Production',
-      // Every sixth person works in Security (a No T-shirt team) via the TEAM column.
-      people: make(24, 1, [
-        ['Stage Manager', 'Runs the main stage changeovers'],
-        ['Rigger', 'Truss and lighting rig setup, backstage'],
-        ['Sound Engineer', 'Front of house mix and monitors'],
-        ['Runner', 'Moves equipment between stores and stage'],
-      ]).map((p, i) => (i % 6 === 5 ? { ...p, position: 'Security Officer', job: 'Gate and crowd control at the stage barrier', team: 'Security' } : p)),
+      // Mostly Stagecraft crew, with a few contractors from Lumen Stage & Sound.
+      people: production.filter((_, i) => i % 6 !== 5)
+        .map((p, i) => ({ ...p, company: i % 5 === 4 ? 'Lumen Stage & Sound Ltd' : 'Stagecraft Productions' })),
     },
     {
-      file: 'Brightside_Beverages.xlsx',
-      company: 'Brightside Beverages',
+      file: 'Security_team.xlsx',
+      team: 'Security',
+      teamLead: 'Garba Lawal',
+      contact: '0805 222 1100',
+      people: production.filter((_, i) => i % 6 === 5).map((p, i) => ({
+        ...p, position: 'Security Officer', job: 'Gate and crowd control at the stage barrier',
+        company: i % 2 ? 'Shield Guard Services' : 'Stagecraft Productions',
+      })),
+    },
+    {
+      file: 'Brand_Activation_team.xlsx',
+      team: 'Brand Activation',
       teamLead: 'Ifeoma Obi',
       contact: '+234 812 555 0199',
-      team: 'Brand Activation',
       people: make(16, 4, [
         ['Brand Ambassador', 'Activation booth in the main arena'],
         ['Bar Supervisor', 'Manages the VIP bar'],
         ['Logistics', 'Stock deliveries before gates open'],
-      ], FIRST_B, LAST_B).map((p, i) => (i === 5 ? { ...p, name: 'Chinedu Okafor' } : p)), // one person also on another list
+      ], FIRST_B, LAST_B).map((p, i) => ({
+        ...p,
+        name: i === 5 ? 'Chinedu Okafor' : p.name, // also on the Production list: shows the duplicate flag
+        company: i % 4 === 3 ? 'Cene' : 'Brightside Beverages',
+      })),
     },
   ];
 }

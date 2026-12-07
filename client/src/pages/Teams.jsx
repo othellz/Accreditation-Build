@@ -30,7 +30,7 @@ export default function Teams() {
       <div className="page-head">
         <div>
           <h1>Teams</h1>
-          <p className="muted">Each person belongs to one team. A team sits in a group, works for one company, and can have Team Leads who add people.</p>
+          <p className="muted">Each person belongs to one team. A team sits in a group, can mix people from several companies, and usually has a Team Lead who uploads or adds its people.</p>
         </div>
         <div className="row gap-sm wrap">
           <Link to="/add" className="btn">+ Add person</Link>
@@ -47,7 +47,7 @@ export default function Teams() {
               <div key={t.id} className={`card team-row ${t.archived ? 'retired' : ''}`}>
                 <Link to={`/teams/${t.id}`} className="team-main">
                   <div className="team-name">{t.name} {t.archived ? <Badge kind="muted">Archived</Badge> : null}</div>
-                  <div className="muted small">{t.company} · Team Leads: {t.leads || 'none'}</div>
+                  <div className="muted small">{t.companies} {t.companies === 1 ? 'company' : 'companies'} · Team Leads: {t.leads || 'none'}</div>
                 </Link>
                 <div className="team-counts small">
                   <span><b>{t.people}</b> people</span>
@@ -74,14 +74,14 @@ export default function Teams() {
 }
 
 export function TeamForm({ groups, team, onClose, onSaved }) {
-  const [f, setF] = useState(team ? { name: team.name, company: team.company, groupId: team.group_id, shirtRequired: !!team.shirt_required }
-    : { name: '', company: '', groupId: groups[0]?.id, shirtRequired: true });
+  const [f, setF] = useState(team ? { name: team.name, groupId: team.group_id, shirtRequired: !!team.shirt_required }
+    : { name: '', groupId: groups[0]?.id, shirtRequired: true });
   const [error, setError] = useState(null);
   const locked = team && team.people > 0;
   const submit = async (e) => {
     e.preventDefault();
     try {
-      if (team) await patch(`/teams/${team.id}`, locked ? { name: f.name } : { name: f.name, company: f.company, groupId: Number(f.groupId) });
+      if (team) await patch(`/teams/${team.id}`, locked ? { name: f.name } : { name: f.name, groupId: Number(f.groupId) });
       else await post('/teams', { ...f, groupId: Number(f.groupId) });
       onSaved();
     } catch (err) { setError(err); }
@@ -90,13 +90,11 @@ export function TeamForm({ groups, team, onClose, onSaved }) {
     <Modal title={team ? 'Edit team' : 'New team'} onClose={onClose}>
       <form className="form" onSubmit={submit}>
         <label>Team name<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required placeholder="e.g. Production" /></label>
-        <label>Company<input value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} required disabled={locked} placeholder="Company this team works for" />
-          {locked && <span className="hint">Company and group are fixed once the team has people.</span>}
-        </label>
         <label>Group
           <select value={f.groupId} onChange={(e) => setF({ ...f, groupId: e.target.value })} disabled={locked}>
             {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
+          {locked && <span className="hint">The group is fixed once the team has people.</span>}
         </label>
         {!team && <label className="check"><input type="checkbox" checked={f.shirtRequired} onChange={(e) => setF({ ...f, shirtRequired: e.target.checked })} /> This team receives T-shirts</label>}
         <ErrorNote error={error} />
