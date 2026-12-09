@@ -43,9 +43,9 @@ export function samplePeople() {
       team: 'Production',
       teamLead: 'Kunle Ajayi',
       contact: '0803 123 4567',
-      // Mostly Stagecraft crew, with a few contractors from Lumen Stage & Sound.
+      // Mostly Flytime crew, with a few people from Cene.
       people: production.filter((_, i) => i % 6 !== 5)
-        .map((p, i) => ({ ...p, company: i % 5 === 4 ? 'Lumen Stage & Sound Ltd' : 'Stagecraft Productions' })),
+        .map((p, i) => ({ ...p, company: i % 5 === 4 ? 'Cene' : 'Flytime' })),
     },
     {
       file: 'Security_team.xlsx',
@@ -54,7 +54,7 @@ export function samplePeople() {
       contact: '0805 222 1100',
       people: production.filter((_, i) => i % 6 === 5).map((p, i) => ({
         ...p, position: 'Security Officer', job: 'Gate and crowd control at the stage barrier',
-        company: i % 2 ? 'Shield Guard Services' : 'Stagecraft Productions',
+        company: i % 2 ? 'HQ' : 'Flytime',
       })),
     },
     {
@@ -69,7 +69,7 @@ export function samplePeople() {
       ], FIRST_B, LAST_B).map((p, i) => ({
         ...p,
         name: i === 5 ? 'Chinedu Okafor' : p.name, // also on the Production list: shows the duplicate flag
-        company: i % 4 === 3 ? 'Cene' : 'Brightside Beverages',
+        company: i % 4 === 3 ? 'Cene' : 'HQ',
       })),
     },
   ];

@@ -1,4 +1,4 @@
-// Demo data for a dry run: users for each role, the Flytime Fest event, sample zones
+// Demo data for a dry run: users for each role, the Flytime December 2026 event, sample zones
 // and one uploaded file per team (mixed companies) waiting for review. Only runs on an empty database.
 import { openDb, tx } from './db.js';
 import { hashPassword } from './auth.js';
@@ -23,7 +23,7 @@ const users = [
   ['gate1@example.com', 'Gate One', 'accreditor'],
   ['gate2@example.com', 'Gate Two', 'accreditor'],
   ['lead.production@example.com', 'Pat Production', 'team_lead', ['Production', 'Security']],
-  ['lead.brightside@example.com', 'Bisi Brightside', 'team_lead', ['Brand Activation']],
+  ['lead.activation@example.com', 'Bisi Bankole', 'team_lead', ['Brand Activation']],
 ];
 
 const zones = [
@@ -42,7 +42,7 @@ const ids = tx(db, () => {
     out[role] = out[role] || Number(info.lastInsertRowid);
     userIds[email] = Number(info.lastInsertRowid);
   }
-  out.event = createEvent(db, out.admin, 'Flytime Fest 2026', SAMPLE_DAYS);
+  out.event = createEvent(db, out.admin, 'Flytime December 2026', SAMPLE_DAYS);
   const groupIds = db.prepare('SELECT id FROM groups WHERE event_id = ? ORDER BY id').all(out.event).map((g) => g.id);
   out.teams = {};
   for (const [name, gi, shirts] of SAMPLE_TEAMS) {

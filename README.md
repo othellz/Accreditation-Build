@@ -23,7 +23,7 @@ The seed creates these accounts, all with password `password123`:
 | Admin      | admin@example.com      |
 | Reviewer   | reviewer@example.com   |
 | Accreditor | gate1@example.com, gate2@example.com |
-| Team Lead  | lead.production@example.com (Production, Security), lead.brightside@example.com (Brand Activation) |
+| Team Lead  | lead.production@example.com (Production, Security), lead.activation@example.com (Brand Activation) |
 
 Without seeding, the first visit shows a setup screen that creates the first Admin and the event.
 

@@ -103,7 +103,7 @@ test('reviewer defines zones', async () => {
 let subA, subB;
 test('upload with preview, row errors and confirm', async () => {
   const [a, , b] = samplePeople();
-  const people = [...a.people, { name: '', company: 'Stagecraft Productions', position: 'Ghost', job: 'x', period: 'Before Event Only', size: 'M' },
+  const people = [...a.people, { name: '', company: 'Flytime', position: 'Ghost', job: 'x', period: 'Before Event Only', size: 'M' },
     { name: 'Odd Size', position: 'Runner', job: 'x', period: 'Sometimes', size: 'XXXXL' }, { ...a.people[0] }];
   const buf = await buildTemplate({ ...a, people, days: SAMPLE_DAYS, rows: people.length });
   const staff = ctx.teams.find((t) => t.name === 'Production').id;
@@ -111,7 +111,7 @@ test('upload with preview, row errors and confirm', async () => {
   assert.equal(p.status, 200, JSON.stringify(p.data));
   assert.equal(p.data.contactNumber, '+2348031234567');
   // One file, several companies, each row carries its own.
-  assert.deepEqual([...new Set(p.data.rows.map((r) => r.company).filter(Boolean))].sort(), ['Lumen Stage & Sound Ltd', 'Stagecraft Productions']);
+  assert.deepEqual([...new Set(p.data.rows.map((r) => r.company).filter(Boolean))].sort(), ['Cene', 'Flytime']);
   assert.equal(p.data.rows.length, people.length);
   const codes = (r) => r.issues.map((i) => i.code);
   assert.ok(codes(p.data.rows.find((r) => r.position === 'Ghost')).includes('missing_name'));
@@ -126,7 +126,7 @@ test('upload with preview, row errors and confirm', async () => {
 
   const rows = p.data.rows.map((r) => {
     if (r.position === 'Ghost') return { ...r, decision: 'skip' };
-    if (r.name === 'Odd Size') return { ...r, company: 'Lumen Stage & Sound Ltd', shirtSize: 'L', workPeriod: 'Before Event Only', decision: 'import' }; // fixed in preview
+    if (r.name === 'Odd Size') return { ...r, company: 'Cene', shirtSize: 'L', workPeriod: 'Before Event Only', decision: 'import' }; // fixed in preview
     if (r.issues.length) return { ...r, decision: 'accept' };
     return { ...r, decision: 'import' };
   });
@@ -240,7 +240,7 @@ test('reconciliation, close day, exports, audit immutability', async () => {
   assert.equal(rep.data.totals.approved, rep.data.totals.not_yet + 1);
   // Rows per company and team; companies come from each person, so one team can show several.
   const companies = new Set(rep.data.rows.map((r) => r.company));
-  for (const c of ['Stagecraft Productions', 'Lumen Stage & Sound Ltd', 'Brightside Beverages', 'Cene']) assert.ok(companies.has(c), c);
+  for (const c of ['Flytime', 'Cene', 'HQ']) assert.ok(companies.has(c), c);
   assert.ok(rep.data.rows.filter((r) => r.team_name === 'Production').length >= 2);
   assert.equal((await acc1.get(`/api/reconcile?dayId=${day2}`)).status, 403);
   const counts = await acc1.get('/api/accredit/counts');
@@ -248,7 +248,7 @@ test('reconciliation, close day, exports, audit immutability', async () => {
 
   const csv = await reviewer.get(`/api/reconcile/export?dayId=${day2}&format=csv`);
   assert.equal(csv.status, 200);
-  assert.match(Buffer.from(csv.data).toString(), /Stagecraft Productions/);
+  assert.match(Buffer.from(csv.data).toString(), /Flytime/);
   const xlsx = await admin.get('/api/export/full?format=xlsx');
   assert.equal(xlsx.status, 200);
 
@@ -267,7 +267,7 @@ test('a later upload adds to the team: updates matches, keeps zones and check-in
   const [a] = samplePeople();
   const before = await reviewer.get(`/api/submissions/${subA}`);
   const changed = a.people.slice(1).map((p, i) => (i === 0 ? { ...p, position: 'Head Rigger' } : p));
-  changed.push({ name: 'New Person', company: 'Shield Guard Services', position: 'Runner', job: 'Late addition', period: 'Before & During Event', size: 'M' });
+  changed.push({ name: 'New Person', company: 'HQ', position: 'Runner', job: 'Late addition', period: 'Before & During Event', size: 'M' });
   const staff = ctx.teams.find((t) => t.name === 'Production').id;
   const p = await admin.upload(await buildTemplate({ ...a, people: changed, days: SAMPLE_DAYS }), 'v2.xlsx', staff);
   assert.equal(p.status, 200);
@@ -295,7 +295,7 @@ test('zones in use cannot be deleted, only retired; walk-ups', async () => {
   const s = await reviewer.get(`/api/submissions/${subA}`);
   assert.equal((await reviewer.post('/api/attendees/bulk', { ids: [s.data.attendees[0].id], action: 'zone', zoneId: z1 })).status, 409);
 
-  const w = await admin.post('/api/walkups', { name: 'Walk In', company: 'Stagecraft Productions', teamId: ctx.teams.find((t) => t.name === 'Production').id, shirtSize: 'L', zoneId: ctx.zones[1].id, reason: 'Replacement rigger' });
+  const w = await admin.post('/api/walkups', { name: 'Walk In', company: 'Flytime', teamId: ctx.teams.find((t) => t.name === 'Production').id, shirtSize: 'L', zoneId: ctx.zones[1].id, reason: 'Replacement rigger' });
   assert.equal(w.status, 200, JSON.stringify(w.data));
   const found = await acc1.get('/api/accredit/search?q=walk in');
   assert.ok(found.data.results.some((r) => r.id === w.data.id));
